@@ -5,39 +5,98 @@
         AllowsTransparency="True"
         Background="Transparent"
         WindowStartupLocation="CenterScreen"
-        Width="560" Height="240"
+        Width="240" Height="240"
         ShowInTaskbar="False"
         Topmost="True"
         ResizeMode="NoResize">
-    <!-- 透明启动窗口（本窗口无 WebView2，可用 AllowsTransparency=True）。
-         布局：居中的 Canvas Stage，内含 logo（自行左移）/ 透明描边字 / 白色填充字。
-         StrokePath 逐笔描出（描边透明，仅用来驱动填色时序）；FillPath 用 Clip
-         矩形（Path 本地坐标）从 0 宽扩开实现左→右填充。 -->
-    <Canvas x:Name="Stage"
-            HorizontalAlignment="Center" VerticalAlignment="Center"
-            Width="560" Height="240"
-            Background="Transparent">
+    <!-- v1.3.9 启动动画（Pokopia modal 风·纯尺寸动画）：
+         Root（透明，桌面可见）
+           └─ Card（整体轻微弹簧缩放，RenderTransformOrigin=窗口中心）
+                ├─ Frame     主题色圆角块：160px 圆 → 主窗尺寸（圆角 80→20），不旋转
+                │             ⚠ 静止期 Opacity=0：开场只有 logo 浮在桌面上，
+                │             色块在展开的第一帧才点亮（logo 于是「溶成」色块）
+                ├─ FrameEdge 1px 渐变描边：给色块一层上亮下暗的厚度感（同样静止期透明）
+                ├─ Paper     内页底色：从截图顶部采样的纯色，先实心出现
+                ├─ SnapImg   真实界面截图：132px（内缩 14px）→ 主窗尺寸，随后淡入
+                │             内缩量 14→0 就是主题色边框收敛到 0
+                └─ LogoImg   logo（132px，v1.3.16 由 84 放大）：静止期唯一的视觉主体，展开时先淡出
+        窗口本身铺满主屏工作区（WS_EX_TRANSPARENT 点击穿透），全程不改尺寸；
+        主窗矩形由 Card 的 TranslateTransform 对齐 —— 改窗口几何会让分层表面重建，
+        容易漏出一帧空白，看起来就是「闪一下」。
+         时间线：logo 弹入 0.40s（无底板、无淡入，第一帧就完整）→ 原地轻微呼吸 → 展开 0.56s
+                 （logo 与色块交叉：色块 0.09s 点亮、logo 0.08s 淡出；
+                  色块/内页/截图同节奏长大；内页 0.06s 实心出现，
+                  内容 0.10s 起淡入；整体在 0.36s 轻微过冲 0.6%，0.56s 回正）
+                 → 截图恰好盖住色块 → 真窗现身。
+         关键：全程不旋转。旋转会让矩形四角甩出主窗矩形，只能靠外扩窗口兜底，
+         而且宽高、圆角、旋转三条曲线稍有相位差就会「抖」。这里只保留一条主曲线。 -->
+    <Grid x:Name="Root" Background="Transparent">
+        <Grid x:Name="Card"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              RenderTransformOrigin="0.5,0.5">
+            <Grid.RenderTransform>
+                <TransformGroup>
+                    <ScaleTransform x:Name="CardScale" />
+                    <TranslateTransform x:Name="CardShift" />
+                </TransformGroup>
+            </Grid.RenderTransform>
 
-        <!-- logo 静态：不做淡入/放大/左移动画，固定在最左侧 -->
-        <Image x:Name="LogoImg"
-               Source="pack://application:,,,/Assets/junigrid-logo-256.png"
-               Width="140" Height="140"
-               HorizontalAlignment="Left" VerticalAlignment="Top"
-               Opacity="1" />
+            <!-- 主题色底：静止期是圆，展开后是主窗的圆角矩形（被截图完全盖住） -->
+            <Rectangle x:Name="Frame"
+                       Width="160" Height="160"
+                       RadiusX="80" RadiusY="80"
+                       Fill="#7AA2FF" Opacity="0"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                       IsHitTestVisible="False" />
 
-        <!-- v0.26.0：StrokePath 恢复透明，只驱动逐笔时序（视觉不可见） -->
-        <Path x:Name="StrokePath"
-              Stroke="Transparent"
-              StrokeThickness="1.6"
-              StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-              IsHitTestVisible="False" />
+            <!-- 1px 描边：上沿偏白、下沿偏黑，任何桌面底色上都能看出边缘 -->
+            <Rectangle x:Name="FrameEdge"
+                       Width="160" Height="160"
+                       RadiusX="80" RadiusY="80"
+                       Fill="Transparent" StrokeThickness="1" Opacity="0"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                       IsHitTestVisible="False">
+                <Rectangle.Stroke>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#59FFFFFF" Offset="0" />
+                        <GradientStop Color="#1F000000" Offset="1" />
+                    </LinearGradientBrush>
+                </Rectangle.Stroke>
+            </Rectangle>
 
-        <!-- v0.26.0：FillPath 白填 + 黑外描边（Splash 本体仍透明，只是字样自带外描边） -->
-        <Path x:Name="FillPath"
-              Fill="#FFFFFF"
-              Stroke="#111111"
-              StrokeThickness="2.4"
-              StrokeLineJoin="Round"
-              IsHitTestVisible="False" />
-    </Canvas>
+            <!-- 内页底色：先于截图出现，保证「白卡」是实心的，而不是半透明截图透出主题色。
+                 颜色在 SetSnapshot 时从截图顶部采样，浅色/深色主题都能对上。 -->
+            <Rectangle x:Name="Paper"
+                       Width="132" Height="132"
+                       RadiusX="18" RadiusY="18"
+                       Fill="#FFFDF7" Opacity="0"
+                       HorizontalAlignment="Center" VerticalAlignment="Center"
+                       IsHitTestVisible="False" />
+
+            <!-- 内容窗口：主窗视口截图。圆角与主窗 CSS 的 16px 一致 -->
+            <Image x:Name="SnapImg"
+                   Width="132" Height="132" Opacity="0" Stretch="Fill"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                   IsHitTestVisible="False">
+                <Image.Clip>
+                    <RectangleGeometry x:Name="SnapClip" Rect="0,0,132,132" RadiusX="18" RadiusY="18" />
+                </Image.Clip>
+            </Image>
+
+            <!-- logo：静态期唯一的视觉主体。Opacity 1、Scale 1，【不做任何进场动画】。
+                 v1.3.17：原因是主窗在 splash.Show() 之后 90ms 就要在主线程上构造
+                 （XAML + WebView2，实测阻塞约 300ms），那一段正好压在任何进场曲线上，
+                 动画必然被切断成「动两下 → 冻住 → 跳终点」。所以第一帧就是成品，
+                 唯一的动效是主窗构造完成之后的呼吸（CardScale，1.8%）。 -->
+            <Image x:Name="LogoImg"
+                   Source="pack://application:,,,/Assets/junigrid-logo-256.png"
+                   Width="132" Height="132" Opacity="1"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"
+                   IsHitTestVisible="False">
+                <Image.RenderTransform>
+                    <ScaleTransform x:Name="LogoScale" ScaleX="1" ScaleY="1" />
+                </Image.RenderTransform>
+            </Image>
+        </Grid>
+    </Grid>
 </Window>

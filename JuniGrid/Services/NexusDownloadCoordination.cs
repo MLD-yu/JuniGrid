@@ -33,6 +33,16 @@ internal sealed class NexusFetchSlotRegistry
         IReadOnlyList<string>? mirrors = null)
         => _active.TryGetValue(Key(modId, fileId), out var slot) && slot.Deliver(directUrl, mirrors);
 
+    /// <summary>2026-11-30：把解析失败直接交给槽位并移除登记（只用于重试也不会好的错误：
+    /// 账号不一致 / 凭据失效）。返回 true = 已接走。等待中的任务由此立刻拿到真实原因，
+    /// 不用挂到隐藏窗口超时才报一句笼统的「没拿到链接」。</summary>
+    public bool TryFail(int modId, long fileId, string error)
+    {
+        if (!_active.TryGetValue(Key(modId, fileId), out var slot) || slot.Finished) return false;
+        Complete(modId, fileId, slot, NexusWebDownloadResult.Fail(error));
+        return true;
+    }
+
     public void Complete(int modId, long fileId, NexusFetchSlot slot, NexusWebDownloadResult result)
     {
         slot.Complete(result);
@@ -171,5 +181,36 @@ internal static class NexusDownloadCache
             return null;
         }
         catch { return null; }
+    }
+
+    /// <summary>这个 mod 在本机下载缓存里<b>已经完整下好</b>的文件 id 集合（一次扫完，供版本弹窗挂
+    /// 「已下载」角标）。
+    /// <para>判据必须和 <see cref="FindReusable"/> 完全一致：四路前缀都认，且必须<b>真能打开</b> ——
+    /// 暂停/取消留下的半截包文件名叫 .zip，只看 File.Exists 会把「还得重下一遍」标成「已下好」，
+    /// 用户点下去发现照样转圈等下载，那这枚角标就是在骗人。</para>
+    /// <para>每次现扫而不是逐条问 <see cref="FindReusable"/>：后者一条要试四个前缀、各自开一次
+    /// 压缩包，一个 mod 几十条历史版本就要开上百次；目录只枚举一遍、每个真实存在的包只验一次。</para></summary>
+    public static HashSet<long> DownloadedFileIds(int modId)
+    {
+        var set = new HashSet<long>();
+        try
+        {
+            var dir = StoragePaths.DownloadsDir;
+            if (!Directory.Exists(dir)) return set;
+            foreach (var f in new DirectoryInfo(dir).EnumerateFiles($"*-{modId}-*.zip"))
+            {
+                // 文件名恒为 {prefix}-{modId}-{fileId}.zip，按最后两段解析；
+                // 段数不符 / 前缀不认识的一律跳过（老版本或手动丢进来的包，不该冒角标）。
+                var parts = Path.GetFileNameWithoutExtension(f.Name).Split('-');
+                if (parts.Length != 3) continue;
+                if (!Prefixes.Contains(parts[0])) continue;
+                if (!int.TryParse(parts[1], out var mid) || mid != modId) continue;
+                if (!long.TryParse(parts[2], out var fid) || fid <= 0) continue;
+                if (set.Contains(fid)) continue;   // 另一条通道的同名包，已经验过一次
+                if (ModService.ArchiveReadable(f.FullName)) set.Add(fid);
+            }
+        }
+        catch { /* 角标是锦上添花：读不到目录就当没有，绝不打断弹窗 */ }
+        return set;
     }
 }

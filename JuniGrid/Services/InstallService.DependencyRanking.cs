@@ -179,6 +179,7 @@ public sealed partial class InstallService
     /// <see cref="DropStaleDisplay"/> 把它从配置里删掉 —— 自愈，不要求用户手动清配置。</para></summary>
     internal static bool SavedDisplayStillTrustworthy(string uid, DependencyDisplayEntry saved)
         => saved.Source.Equals(DependencySourceRequirements, StringComparison.OrdinalIgnoreCase)
+           || saved.Source.Equals(DependencySourceRemainder, StringComparison.OrdinalIgnoreCase)
            || SearchHitIdentifies(uid, saved.Name, saved.Uploader);
 
     // ------------------------------------------------------------------
@@ -263,14 +264,53 @@ public sealed partial class InstallService
     }
 
     /// <summary>「这一页给不给得出要求的版本」—— 依赖目标的唯一通行证。
-    /// <para>判据是<b>逐字相等</b>，不是 ≥：作者 manifest 里的 <c>MinimumVersion</c> 是他从某一页
+    /// <para>主判据是<b>逐字相等</b>，不是 ≥：作者 manifest 里的 <c>MinimumVersion</c> 是他从某一页
     /// 的"文件版本"栏抄下来的原话（N 网那栏是作者手填的自由文本，<c>0.6.4-unofficial-mushymato.0</c>
-    /// 这种串不会撞车）。用 ≥ 会把任何把文件版本填成 <c>1.0.0</c> 的页放进来 —— 那是猜，不是判。</para></summary>
+    /// 这种串不会撞车）。用 ≥ 会把任何把文件版本填成 <c>1.0.0</c> 的页放进来 —— 那是猜，不是判。</para>
+    /// <para>唯一的例外是「同一个分支的后继发行」：接手版清理旧文件后只剩 <c>.1</c>/<c>.2</c>，
+    /// 逐字必然落空，而它们满足 ≥。放宽的口子由 <see cref="VersionUtil.SameFamilyAtLeast"/> 把住，
+    /// 核心号与分支首段都得对上 —— 父包页（1.0.4）和别的 fork 照样进不来。</para></summary>
     internal static bool PageProvidesVersion(
         IReadOnlyList<(string Version, string Category)> rows, string? requiredVersion)
     {
         var need = (requiredVersion ?? "").Trim();
-        return need.Length > 0 && rows.Any(r => VersionUtil.Same(r.Version, need));
+        return need.Length > 0
+               && rows.Any(r => VersionUtil.Same(r.Version, need)
+                                || VersionUtil.SameFamilyAtLeast(r.Version, need));
+    }
+
+    /// <summary>某一页上的<b>某一个</b>文件版本是否满足某一条要求。
+    /// <para>三条口径，从严到宽：逐字相同 → 同一分支的后继发行（<see cref="VersionUtil.SameFamilyAtLeast"/>）
+    /// → 要求是<b>正式版</b>且这个版本不低于它（<c>0.6.4-unofficial-…</c> 满足 <c>0.6.0</c>）。</para>
+    /// <para>最后一条只在要求本身没有预发布段时开：预发布分支之间不可比。
+    /// 两侧都必须读得出数字段 —— 读不出时判"不满足"，不许拿它当证据。</para></summary>
+    internal static bool VersionSatisfies(string have, string need)
+    {
+        var h = (have ?? "").Trim();
+        var n = (need ?? "").Trim();
+        if (h.Length == 0 || n.Length == 0) return false;
+        if (VersionUtil.Same(h, n)) return true;
+        if (VersionUtil.SameFamilyAtLeast(h, n)) return true;
+        if (!VersionUtil.IsParseable(h) || !VersionUtil.IsParseable(n)) return false;
+        if (VersionUtil.HasPrerelease(n)) return false;
+        return !VersionUtil.IsOlderThan(h, n);
+    }
+
+    /// <summary>这一页能不能<b>一次满足全部</b>要求（同一依赖被几个父包各要一版时）。
+    /// <para>为什么需要：<see cref="PageProvidesAnyVersion"/> 的"任一命中"在多父包场景下会让
+    /// <b>只满足旧要求</b>的那一页胜出 —— 实机 2026-12-03 09:32，完美手册要
+    /// <c>0.6.4-unofficial-mushymato.0</c>、另一个父包只要 <c>0.6.0</c>，原作者页 28870 有
+    /// <c>0.6.0</c> 于是被选中、装成 0.6.1，红字仍在，白扣一次下载。</para>
+    /// <para>判据是"这一页存在<b>某一个</b>版本同时满足所有要求" —— 不是"每个要求各找一版"，
+    /// 因为一次只能装一版。</para></summary>
+    internal static bool PageSatisfiesAllVersions(
+        IReadOnlyList<(string Version, string Category)> rows, IReadOnlyList<string> requiredVersions)
+    {
+        var needs = (requiredVersions ?? Array.Empty<string>())
+            .Select(x => (x ?? "").Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (needs.Count == 0) return false;
+        return rows.Any(r => needs.All(n => VersionSatisfies(r.Version, n)));
     }
 
     /// <summary>任一要求串逐字命中即算这一页能供货（同一个依赖常被几个父包各自要求不同版本，

@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text.Json;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
@@ -1236,6 +1236,11 @@ public sealed class NexusWebDownloadService
         IReadOnlyList<string>? mirrors = null)
         => FetchSlots.TryDeliver(modId, fileId, directUrl, mirrors);
 
+    /// <summary>2026-11-30：把「再试也不会好」的解析失败（账号不一致 / 凭据失效）直接交给
+    /// 正在等直链的槽位，别让任务挂到隐藏窗口超时才报一句笼统错误。返回 true = 已接走。</summary>
+    public static bool TryFailPending(int modId, long fileId, string error)
+        => FetchSlots.TryFail(modId, fileId, error);
+
     // ══════════════════════════════════════════════════════════════════
     // 隐藏窗口本体
     // ══════════════════════════════════════════════════════════════════
@@ -2182,6 +2187,12 @@ public sealed class NexusWebDownloadService
                                     AppLog.Warn("NexusWeb", "验证现场诊断 " + diag);
                             }
                             catch (Exception ex) { AppLog.Warn("NexusWeb", "验证现场诊断失败：" + ex.Message); }
+                            // 2026-11-30：交接前把 nxm:// 处理器重新指向自己（「一键安装」开着时）。
+                            // 处理器是「谁最后启动谁接管」：本应用启动之后用户再开过别的管理器
+                            // （Vortex / NMM / XDyno），浏览器里点「Mod Manager Download」就会拉起别人，
+                            // 本任务干等到超时。指回自己，浏览器里的点击才会回流到本进程。
+                            try { JuniGrid.App.ClaimNxmHandlerIfEnabled(); }
+                            catch (Exception ex) { AppLog.Warn("NexusWeb", "nxm 处理器复位失败：" + ex.Message); }
                             try { UpdateService.OpenUrl(PageUrl); }
                             catch (Exception ex) { AppLog.Warn("NexusWeb", "打开浏览器失败：" + ex.Message); }
                             // 交接完就把内嵌窗口收走：它已经没用了（用户在真浏览器里点），
@@ -2510,6 +2521,26 @@ public sealed class NexusWebDownloadService
                     _apiEmpty = true;
                 if (ok && !string.IsNullOrWhiteSpace(url))
                 {
+                    // 2026-11-29：接口/属性给的“直链”可能是 nxm://。本窗口开的是 &nmm=1
+                    // （Mod Manager 模式）文件页，N 网在这种页面上下文发的就是一次性 nxm
+                    // 凭据链接（本文件早有实测记录：「Slow download 在 nmm=1 页面里实际是
+                    // 导航到 nxm://」）。把它当直链递给 HttpClient 只会 NotSupportedException
+                    // ——用户反馈原文「连接中断（不支持"nxm"方案），从 0 B 处续传」重试 5 次
+                    // 白等。它不是废链：送进既有回流管线，HandleNxmLinkAsync 会认领本槽位、
+                    // 用 key/expires 解析出真 CDN 直链 TryDeliver 回来，PumpAsync 下一轮从
+                    // _urlTcs（= slot.DirectUrl）收到那条 http 直链。
+                    if (url.StartsWith("nxm://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        AppLog.Info("NexusWeb", "站点接口给的是 nxm 凭据链接，转回流管线解析：" + NxmSummary(url));
+                        TryRaiseNxm(url);
+                        return null;
+                    }
+                    if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                        && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        AppLog.Warn("NexusWeb", "站点接口给的既不是 http(s) 也不是 nxm，当没拿到：" + NxmSummary(url));
+                        return null;
+                    }
                     var via = root.TryGetProperty("via", out var v) ? v.GetString() : "?";
                     AppLog.Info("NexusWeb", $"站点接口直取成功 via={via} url={url[..Math.Min(90, url!.Length)]}…");
                     return url;

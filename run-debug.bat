@@ -1,9 +1,9 @@
 @echo off
 rem 双击运行调试版 JuniGrid（Agent 启动的窗口会随命令结束被回收，所以留这个给人工用）
-set "EXE=%LOCALAPPDATA%\JuniGridBuild\Debug\net10.0-windows10.0.17763.0\JuniGrid.exe"
+set "EXE=%LOCALAPPDATA%\JuniGridBuild-Copy\Debug\net10.0-windows10.0.17763.0\JuniGrid.exe"
 if not exist "%EXE%" (
     echo [x] 没找到调试版：%EXE%
-    echo     先跑：dotnet build JuniGrid/JuniGrid.csproj -c Debug
+    echo     先跑：dotnet build JuniGrid/JuniGrid.csproj -c Debug -p:BaseOutputPath="%LOCALAPPDATA%\JuniGridBuild-Copy/"（副本产物单独放，不覆盖原项目）
     pause
     exit /b 1
 )

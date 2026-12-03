@@ -650,10 +650,58 @@ public partial class MainWindow : Window
 
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWCP_ROUND = 2;
+    private const int DWMWCP_DONOTROUND = 1;
 
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(
         IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    // ── 自绘窗口圆角 ────────────────────────────────────────────────
+    // 为什么不交给 DWM：DWMWCP_ROUND 的系统圆角在 150% 缩放下也只有约 8 物理像素
+    // （2026-11-29 实测：截图上弧线只跨 8px），CSS 把 border-radius 从 10 改到 16
+    // 完全看不出变化 —— 圆角是操作系统裁的，跟样式无关。想更大只能自己裁窗口区域。
+    // 代价：区域裁剪是一位的，边缘没有抗锯齿。所以半径别开太大，20 DIP 是折中。
+    // 必须同时把 DWM 圆角关掉，否则系统那 8px 会盖在自裁区域里面，等于没改。
+    private const double CornerRadiusDip = 20;
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateRoundRectRgn(
+        int left, int top, int right, int bottom, int widthEllipse, int heightEllipse);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool redraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+
+    /// <summary>按当前 DPI 把窗口裁成圆角矩形；最大化时清除区域（否则四个角会露出桌面）。</summary>
+    private void ApplyCornerRegion()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
+
+            if (WindowState == WindowState.Maximized)
+            {
+                SetWindowRgn(hwnd, IntPtr.Zero, true);
+                return;
+            }
+
+            var src = HwndSource.FromHwnd(hwnd);
+            var scale = src?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
+            int w = (int)Math.Round(ActualWidth * scale);
+            int h = (int)Math.Round(ActualHeight * scale);
+            if (w <= 0 || h <= 0) return;
+
+            int r = (int)Math.Round(CornerRadiusDip * scale);
+            var rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2);
+            if (rgn == IntPtr.Zero) return;
+            // 成功时区域归系统所有（后续替换时由系统释放），失败才自己删
+            if (SetWindowRgn(hwnd, rgn, true) == 0) DeleteObject(rgn);
+        }
+        catch { }
+    }
 
     // Win32 窗口状态命令（对无边框窗口最小化最可靠）。
     // 无边框（WindowStyle=None + CaptionHeight=0）时 WindowState.Minimized
@@ -941,9 +989,13 @@ public partial class MainWindow : Window
 
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
-        int preference = DWMWCP_ROUND;
+        // 关掉系统圆角（DWMWCP_ROUND 只有 ~8px，且不受 CSS 影响），改由 ApplyCornerRegion 自裁
+        int preference = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
-        Log("DWM rounded corners applied");
+        ApplyCornerRegion();
+        SizeChanged += (_, _) => ApplyCornerRegion();
+        StateChanged += (_, _) => ApplyCornerRegion();
+        Log($"window corner region applied ({CornerRadiusDip} DIP)");
 
         // v1.1.5：启动默认尺寸 = 所在显示器的 77.1% × 72.7%（响应式）。
         // 在 2560×1600 的屏上即 1974×1163 物理像素；DIP 值按 DPI 缩放换算，
@@ -1010,6 +1062,73 @@ public partial class MainWindow : Window
         var wa = SystemParameters.WorkArea;
         Left = wa.Left + (wa.Width - ActualWidth) / 2;
         Top = wa.Top + (wa.Height - ActualHeight) / 2;
+    }
+
+    // ─── v1.3.8：揭幕 = logo 卡片弹簧展开成整个界面（Pokopia modal 式）───
+    // 展开动画在透明 SplashWindow（WPF 分层窗口）里做：卡片之外就是桌面，展开的是
+    // 「真实界面截图」—— 这里负责在 ui-ready 后给视口截一张图交给 splash。
+    // 截不到（WebView 未就绪 / 屏外窗口不出帧）返回 null，宿主退回无动画揭幕。
+    /// <summary>给当前视口截图（PNG 字节）。主窗此刻仍挂在屏外，Chromium 偶尔会因「窗口被遮挡」
+    /// 暂停出帧导致截图超时，所以限时等待。</summary>
+    public async Task<byte[]?> CaptureUiSnapshotAsync(int timeoutMs = 1500)
+    {
+        try
+        {
+            var core = _wv2?.CoreWebView2;
+            if (core is null) { Log("CaptureUiSnapshot: CoreWebView2 未就绪"); return null; }
+            using var ms = new MemoryStream();
+            var capture = core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
+            var done = await Task.WhenAny(capture, Task.Delay(timeoutMs));
+            if (done != capture) { Log($"CaptureUiSnapshot: 超时（{timeoutMs}ms）"); return null; }
+            await capture;   // 抛异常即为失败（走下面的 catch）
+            var bytes = ms.ToArray();
+            Log($"CaptureUiSnapshot: {bytes.Length / 1024} KB");
+            return bytes;
+        }
+        catch (Exception ex)
+        {
+            Log("CaptureUiSnapshot failed: " + ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>读页面解析后的真实强调色（--jg-accent，含深色变体 / system 模式）。
+    /// 展开前用它校准 splash 背景圆的颜色。ExecuteScriptAsync 返回 JSON 字符串，反序列化后用。</summary>
+    public async Task<string?> GetPageAccentAsync()
+    {
+        try
+        {
+            var core = _wv2?.CoreWebView2;
+            if (core is null) return null;
+            var json = await core.ExecuteScriptAsync(
+                "(getComputedStyle(document.documentElement).getPropertyValue('--jg-accent')||'').trim()");
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            var s = System.Text.Json.JsonSerializer.Deserialize<string>(json);
+            return (s is { Length: > 6 } && s[0] == '#') ? s.ToUpperInvariant() : null;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>启动现身矩形（DIP，屏幕坐标）：OnSourceInitialized 按所在显示器算好的，供 splash 对位。</summary>
+    public Rect StartupRectDIP => new(_startupCentered ? _startupLeft : Left, _startupCentered ? _startupTop : Top, Width, Height);
+
+    /// <summary>
+    /// 揭幕结束（splash 撤掉的那一帧）通知网页。
+    /// <para>v1.3.15：网页侧已把这一步改成空实现。原因是「揭幕后再让内容淡入」必须有
+    /// 一段内容不可见的时间（截图里要藏住才能播），那一段就是用户看到的「启动成功
+    /// 还空白好几帧」。现在内容直接进截图，揭幕那一刻界面已完整，不再需要这一声；
+    /// 方法保留，作为揭幕完成的信号点。</para>
+    /// </summary>
+    public void PlayShellEnter()
+    {
+        try
+        {
+            var core = _wv2?.CoreWebView2;
+            if (core is null) return;
+            _ = core.ExecuteScriptAsync(
+                "window.junigridJs && window.junigridJs.enterPlay && window.junigridJs.enterPlay();");
+        }
+        catch (Exception ex) { Log("PlayShellEnter: " + ex.Message); }
     }
 
     // 把最大化的范围锁定到工作区，消除无边框最大化的底部越界裁切。

@@ -88,7 +88,12 @@
 }.jg-modrow:hover {
     background: var(--jg-well);
     border-color: var(--jg-line-strong);
-}.jg-modrow.selected {
+}
+/* 2026-12-02：「刚下载」只留标签，不再给整行上色。
+   原来这一行会染强调色淡底 + 左侧竖条 + 描边，跟 .selected（选中）几乎同款 ——
+   用户截图反馈「看着像选中了」，容易误以为要再点一次。一屏里认新下载靠那颗
+   「刚下载」标签就够了；置顶（RecentUnit）与标签本身都还在，30 秒启动检查也照旧。 */
+.jg-modrow.selected {
     background: var(--jg-hover);
     border-color: var(--jg-line-heavy);
     box-shadow: inset 3px 0 0 var(--jg-outline);
@@ -155,7 +160,20 @@
     font-weight: 600;
     cursor: pointer;
 }
-html[data-theme="dark"] .jg-tag.broken { background: rgba(240,181,90,.16); color: #f0b55a; }.jg-modrow-desc {
+html[data-theme="dark"] .jg-tag.broken { background: rgba(240,181,90,.16); color: #f0b55a; }
+/* 「刚下载」标签（2026-11-25）：这是状态不是分类，比常规 jg-tag 亮一档 —— 必须写在
+   .jg-tag 之后（同权重，后写的赢），否则底色和 opacity 会被上面那条压回去。
+   只给一行、也不做成按钮，免得跟「新版本」徽标抢注意力。 */
+.jg-tag-new {
+    background: color-mix(in srgb, var(--jg-accent) 18%, transparent);
+    color: color-mix(in srgb, var(--jg-accent) 60%, #12151c);
+    opacity: 1;
+    font-weight: 600;
+}
+html[data-theme="dark"] .jg-tag-new {
+    background: color-mix(in srgb, var(--jg-accent) 24%, transparent);
+    color: color-mix(in srgb, var(--jg-accent) 78%, #ffffff);
+}.jg-modrow-desc {
     font-size: 12px;
     opacity: 0.6;
     white-space: nowrap;

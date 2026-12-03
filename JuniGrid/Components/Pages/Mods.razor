@@ -1,4 +1,4 @@
-﻿@using System.Collections.Concurrent
+@using System.Collections.Concurrent
 @namespace JuniGrid.Components.Pages
 @page "/mods"
 @inject ConfigService Cfg
@@ -348,14 +348,15 @@
     }
 
     @* ── v1.2.0：缺失依赖横幅 + 一键安装 ──
-       v1.10.x：从「一行挤三种数字」改成整块汇总 —— 标题给总数（与筛选栏「缺依赖」同一个口径），
+       v1.10.x：从「一行挤三种数字」改成整块汇总 —— 标题给总数（与筛选栏同一个口径），
        下面按<b>出路</b>分档（互斥口径见 DepRowKindOf）。
-       v1.10.x+：分档从四行砍到<b>两行</b>。实机反馈是「这一块太长，看不完」——
-       「依赖装着但上次没加载起来」「它自己就不兼容 / 装坏了」这两档<b>装不出解法</b>
-       （SMAPI 已经拒收，只能换版本或停用），留在横幅上纯属解释文字，占掉三行还压住列表；
-       它们仍照旧算进标题那个总数，成因在「查看列表」里每一行都写着（见行内红字）。
-       留下的两档都是<b>点了能动手</b>的：缺依赖 → 一键装，依赖被禁 → 一键开。 *@
-    @* ★★ 回收站视图下整块不渲染（v1.10.x+）：这段讲的是「上一次启动有哪些 mod 加载失败」，
+       ★ 2026-12-03：这块以前还汇报「上次启动 SMAPI 跳过了哪几条」，标题就是「有 N 个 mod
+       在启动时无法加载」。问题在于那份判决来自上一次的日志快照 —— 用户把依赖装好、把游戏关了
+       再开，横幅照旧把行钉在「无法加载」里（实机：依赖明明白白装着，红字还写「依赖装着但
+       上次没加载」）。这类"上次的事"不该冒充"现在的事实"：整条日志对账链路已撤，
+       真正加载不了的（游戏版本过新、上游已停更）改由上游兼容性清单在「维护存疑」里说。
+       横幅只剩<b>磁盘上能自证、且点一下能动手</b>的三档：缺依赖 / 依赖被禁 / SMAPI 太旧。 *@
+    @* ★ 回收站视图下整块不渲染：这段讲的是「装着的这些 mod 有没有依赖问题」，
        跟回收站里的快照毫无关系。它原来挂在 @if (_showTrash) 外面，于是切到回收站会先看到
        「回收站：0 个 mod」再看到「12 个 mod 跑不起来」，读起来像回收站里坏了 12 个（用户截图报的）。
        同理 _showTrash 下也不去算这两份 UID 清单 —— 白跑一遍全表。 *@
@@ -364,31 +365,16 @@
         var offDepUids = _initialLoading || _showTrash ? new List<string>() : AllDisabledDepUids();
         // 「要动手」的依赖并集（已剔除同页分支 —— 那些再下载也解不开，没有按钮可给）。
         var totalMissing = _initialLoading || _showTrash ? new List<string>() : TotalMissingUids;
-        // 被砍掉的那两档只藏在总数里，鼠标停在标题上一秒就能拆开看 —— 不然「12」和下面那个「1」
-        // 对不上，用户第一反应是「剩下 11 个呢」，又得去列表里数（实机 2026-11-15 的报障原话）。
-        var depTip = depSum.Dead + depSum.Self > 0
-            ? Loc.F("其中 {0} 个缺依赖、{1} 个的依赖上次没起来、{2} 个自身不兼容", depSum.Missing, depSum.Dead, depSum.Self)
-            : null;
     }
-    @if (!_showTrash && !_initialLoading && _loadReportChecked && depSum.Total > 0)
+    @if (!_showTrash && !_initialLoading && depSum.Total > 0)
     {
         <div class="jg-card jg-depbar">
             <div class="jg-depbar-head">
-                @* v1.10.x+：标题只说一件事 —— 有多少个 mod 这次启动没跑起来。
-                   原来写「这次启动有 12 个 mod 跑不起来」，语序绕、还带个「这次」的时效暗示。 *@
-                <span class="jg-depbar-title" data-tip='@depTip'>@Loc.T("有") <b>@depSum.Total</b> @Loc.T("个 mod 在启动时无法加载")</span>
+                @* 标题只说一件磁盘上查得到的事：有几个 mod 因为依赖问题会被 SMAPI 跳过。 *@
+                <span class="jg-depbar-title">@Loc.T("有") <b>@depSum.Total</b> @Loc.T("个 mod 的依赖有问题，游戏里会被跳过")</span>
                 @* v1.10.x+：备注与按钮整块顶到右边缘 —— 与下面行内那枚按钮排成一条竖线。
                    原来按钮就跟在标题后面，两行按钮左右错开（x≈214 / x≈282），右边空一大块。 *@
                 <span class="jg-depbar-tail">
-                    @if (_loadReport.Any)
-                    {
-                        @* 对账口径：SMAPI 上次自己说跳过了几条。两边差得多就说明还有一类没归因
-                           （用户第一次就是拿这个差发现漏报的）。 *@
-                        <span class="jg-depbar-src"
-                              data-tip='@Loc.T("来自 SMAPI-latest.txt 的「Skipped mods」段，是上一次启动的事实")'>
-                            @Loc.F("SMAPI 自己报了 {0} 个", _loadReport.Skips.Count)
-                        </span>
-                    }
                     <button class="jg-pill-ghost jg-depbar-btn"
                             @onclick='() => SetFilter("missing")'>@Loc.T("查看列表")</button>
                 </span>
@@ -399,8 +385,8 @@
                 @* v1.10.x+：这一行原来只剩一枚按钮孤零零贴在右边（左边空着、「共 N 个依赖要下」
                    悬在行中间）。用户要求两件事：左边补回前提「缺少依赖或依赖版本过旧」，
                    那句话说的事要和按钮连读，所以挪进 tail 紧贴按钮左侧。
-                   同页分支把那批依赖全剔光时整行不渲染：没有可下的包，按钮就是假的 ——
-                   与「依赖没加载/自身不兼容」两档同一处置（总数照算，成因写在行内红字）。 *@
+                   同页分支把那批依赖全剔光时整行不渲染：没有可下的包，按钮就是假的
+                   （总数照算，成因写在行内红字）。 *@
                 <div class="jg-depbar-row">
                     <span class="jg-depbar-k">@Loc.T("缺少依赖或依赖版本过旧")</span>
                     <span class="jg-depbar-tail">
@@ -967,6 +953,12 @@
                             {
                                 <span class="jg-tag broken">@Loc.F(" 缺失依赖 {0}", group.Missing.Count)</span>
                             }
+                            @* 2026-11-25：整包刚装进来 —— 父行说明「这一包是新的」，
+                               子行不再各挂一颗（同一件事说 N 遍只会把人吵到看不见）。 *@
+                            @if (bundle && group.Items.Any(IsRecentRow))
+                            {
+                                <span class="jg-tag jg-tag-new">@Loc.T("刚下载")</span>
+                            }
                             @if (groupBadge is not null && groupBadgeVer is not null)
                             {
                                 @NewVersionBadge(groupBadge, groupBadgeVer)
@@ -1052,13 +1044,24 @@
                                 @* 有效本地版本：优先展示「启动器已装上的 N 网文件版本」，
                                    避免作者忘改 manifest 时列表永远停在 0.0.1 *@
                                 <span class="ver">@NexusUpdateTruth.EffectiveLocalVersion(Cfg.Current, m)</span>
+                                @* 2026-11-25：刚下载的那一包 —— 列表把它连同分类段顶到了最上面，
+                                   标签在这里说明「为什么它在最上面」（否则用户会以为分类被人动过）。
+                                   捆绑包只在父行亮一颗，子行靠底色认。 *@
+                                @if (!bundle && IsRecentRow(m))
+                                {
+                                    <span class="jg-tag jg-tag-new">@Loc.T("刚下载")</span>
+                                }
                                 @if (_deleting.Contains(m.Folder))
                                 {
                                     @* v1.3.15：删除丢后台之后，行在重扫前还留在列表上 ——
                                        必须自己说明「它正在被删」，否则用户以为没反应又点一次 *@
                                     <span class="jg-tag jg-tag-deleting">@Loc.T("删除中…")</span>
                                 }
-                                @if (m.IsConvertedPack)
+                                @if (m.IsPortraiturePack)
+                                {
+                                    <span class="jg-tag" data-tip='@Loc.T("装进 Portraiture/Portraits 的肖像包，游戏内对话时按 P 切换；禁用是把它搬进 Portraits.disabled")'>@Loc.T("肖像包")</span>
+                                }
+                                else if (m.IsConvertedPack)
                                 {
                                     <span class="jg-tag" data-tip='@Loc.T("JuniGrid 把 Portraiture 素材转成的 CP 包，不参与 N 网版本比对")'>@Loc.T("已转换")</span>
                                 }
@@ -1082,7 +1085,7 @@
                                 {
                                     <span class="jg-tag">@Loc.T("已禁用")</span>
                                 }
-                                @if (!m.HasManifest)
+                                @if (!m.HasManifest && !m.IsPortraiturePack)
                                 {
                                     <span class="jg-tag" style="background:rgba(232,17,35,.12);color:#c50f1f">@Loc.T("无清单")</span>
                                 }
@@ -1101,14 +1104,11 @@
                                           data-tip='@Loc.T("点击启动依赖")'
                                           @onclick="() => EnableItsDependencies(m)" @onclick:stopPropagation="true">@Loc.T("依赖被禁")</span>
                                 }
-                                @* v1.10.x：上一次启动就被 SMAPI 挡在门外的行。不兼容、前置没加载这两类
-                                   在 manifest 上一个字都看不出来，只能靠日志对账 —— 不标出来，
-                                   玩家会一直以为「装着就该生效」。 *@
-                                @{ var lastSkip = LastRunSkip(m); }
-                                @if (lastSkip is not null)
-                                {
-                                    <span class="jg-tag broken" data-tip="@SkipTip(m, lastSkip)">@Loc.T("上次未加载")</span>
-                                }
+                                @* 2026-12-03：这里原来挂一枚「上次未加载」徽标（读上一次 SMAPI 日志）。
+                                   它把"上次启动跳过过"当成"现在跑不起来"—— 用户把依赖装好、重启游戏之后
+                                   徽标还在，行内红字还写「依赖装着但上次没加载」（实机截图）。
+                                   整条日志对账已撤；真加载不了的（游戏版本过新 / 上游停更）由下面这枚
+                                   上游兼容性徽标说，判据是清单，不是某一晚的日志。 *@
                                 @* v1.2.5：SMAPI 社区兼容性库点名「在当前游戏版本上有问题」的 mod。
                                    只标负面判定 —— 库里查不到的（实测本机约 1/3）一律不标，
                                    否则玩家会把"没数据"读成"已检查通过"。点徽标直达替代版本。 *@
@@ -1197,37 +1197,12 @@
                                             @onclick="() => EnableItsDependencies(m)">@Loc.T("启用")</button>
                                 </div>
                             }
-                            @{ var deadDepsRow = m.Disabled ? null : NotLoadedDeps(m); }
-                            @if (deadDepsRow is { Count: > 0 })
-                            {
-                                @* 第四档：依赖装着、启用着，上次却没加载起来。SMAPI 因此把这一行整条跳过，
-                                   而磁盘上怎么看都是"依赖齐了" —— 不写出来，玩家永远查不到原因。
-                                   这一路没有「一键修」：只能去换那个依赖的版本，或修好它本身。 *@
-                                <div class="jg-mod-updmsg failed" style="white-space:normal">
-                                    @Loc.F(" 依赖装着但上次没加载：{0} ", "")
-                                    @for (var i = 0; i < deadDepsRow.Count; i++)
-                                    {
-                                        if (i > 0) { <text>、</text> }
-                                        <span>@DepLabel(deadDepsRow[i].Uid)</span>
-                                        <span style="opacity:.75">（@SkipShadow(deadDepsRow[i].Skip)）</span>
-                                    }
-                                </div>
-                            }
-                            @{
-                                // BlockedByDep 的成因上一行已经逐条写过了（「依赖装着但上次没加载：AeroCore（…）」），
-                                // 再补一句「它要的前置「AeroCore」自己也没加载起来」＝ 同一件事说两遍。
-                                // 实机 2026-11-15：曲速网络那行就有两条几乎一样的红字，反而看不出哪句是原因。
-                                var skipCoveredByDeps = lastSkip is { Kind: SmapiLoadReport.SkipKind.BlockedByDep }
-                                                        && deadDepsRow is { Count: > 0 };
-                            }
-                            @if (lastSkip is
-                                { Kind: SmapiLoadReport.SkipKind.Incompatible or SmapiLoadReport.SkipKind.BlockedByDep or SmapiLoadReport.SkipKind.DllMissing }
-                                && !skipCoveredByDeps)
-                            {
-                                @* 这几类光看磁盘永远看不出来：DLL 按旧版游戏编的、前置自己没加载起来、
-                                   manifest 说的 DLL 根本不在。写在行里，玩家才知道「不是没装、是这版跑不了」。 *@
-                                <div class="jg-mod-updmsg failed" style="white-space:normal">@SkipTip(m, lastSkip)</div>
-                            }
+                            @* 2026-12-03：这里原来还有两支红字，全都来自上一次 SMAPI 日志的跳过记录 ——
+                               「依赖装着但上次没加载：X（不兼容当前游戏版本）」和「SMAPI 上次启动没加载它」。
+                               它们是最招人烦的那种错法：依赖明明装好了，用户把游戏退出来看一眼列表，
+                               红字照旧挂着（截图报障原话就是「依赖已经装好了，还显示在无法加载里」）。
+                               日志对账整条链路已撤。真加载不了的（游戏版本过新、上游停更、DLL 装坏）
+                               现在只有一处出口：上游兼容性清单判定的「维护存疑」徽标与筛选。 *@
                             @if (stale.Count > 0)
                             {
                                 @* SMAPI 对「装得不够新」和对「没装」的处置一模一样（本 mod 整条 Skipped），
@@ -1255,6 +1230,46 @@
                                         {
                                             <span>@DepLabel(staleUid, staleRow)</span>
                                         }
+                                    }
+                                </div>
+                            }
+                            @{
+                                // 2026-12-03 用户报障（截图 08:25）：完美手册 那行写着「依赖版本过旧：
+                                // StardewUI Continued（本机 0.6.1，需要 ≥0.6.4-unofficial-mushymato.0）」，
+                                // 而真正该被换掉的 StardewUI 0.6.1 那一行干干净净，只挂着「刚下载」——
+                                // 翻列表的人看不出「要动手的其实是这一行」。所以被依赖的那一行也写一句，
+                                // 说清是谁在要、要哪一版，并直接给到「真有这一版」的那一页。
+                                var asProvider = m.UniqueID is { Length: > 0 } puid
+                                    && StaleAsProviderIndex().TryGetValue(puid.Trim(), out var pn)
+                                        ? pn : default;
+                            }
+                            @if (asProvider.Needs is { Count: > 0 })
+                            {
+                                @* 名字必须单独成一个文本节点：中文名是渲染后由翻译通道替换上去的，
+                                   把名字和「（已禁用）」拼进同一个字符串，它就匹配不上、原地显示英文原名
+                                   （实机 2026-12-03：行标题已经是「完美手册」，这句却印「Perfection Handbook」）。 *@
+                                var prNeeders = asProvider.Needers;
+                                <div class="jg-mod-updmsg failed" style="white-space:normal">
+                                    <span>@Loc.T("本机版本过旧：")</span>
+                                    @for (var i = 0; i < prNeeders.Count && i < 3; i++)
+                                    {
+                                        if (i > 0) { <text>、</text> }
+                                        <span>@RemarkName(prNeeders[i])</span>
+                                        if (prNeeders[i].Disabled) { <text>（已禁用）</text> }
+                                    }
+                                    @if (prNeeders.Count > 3)
+                                    {
+                                        <text>@Loc.F(" 等 {0} 个 mod ", prNeeders.Count)</text>
+                                    }
+                                    <span style="margin-left:6px">@Loc.F("需要 {0}", NeedVersionsText(asProvider.Needs))</span>
+                                    @if (_depProvider.TryGetValue(m.UniqueID.Trim(), out var provHit)
+                                        && provHit.Id is int provPage && provPage > 0)
+                                    {
+                                        @* 链接只给「文件版本表里逐字含有要求版本」的那一页（_depProvider 同一口径）；
+                                           认不到就不给入口 —— 领回原版页只会让人再装一次 0.6.1。 *@
+                                        <button type="button" class="jg-dep-link" style="margin-left:6px" @onclick:stopPropagation="true"
+                                                title="@Loc.T("点击查看 mod 详情")"
+                                                @onclick="() => OpenDepByUid(m.UniqueID.Trim(), provPage)">@Loc.T("查看这一版")</button>
                                     }
                                 </div>
                             }
@@ -3227,7 +3242,10 @@
         // v1.10.x：从「缺依赖」改叫「跑不起来」。这一栏早就装了四档（缺依赖 / 依赖被禁 /
         // 依赖没加载 / 自身不兼容），只写「缺依赖」会让人对着 AeroCore 问「它缺哪门子依赖」——
         // 实机 2026-11-15 用户原话就是「这个 mod 没出现在报错里，却显示缺少此依赖」。
-        ("missing",   "无法加载"),
+        // 2026-12-03：原先叫「无法加载」，那一栏混着「上次启动被日志跳过」的行 —— 用户把依赖装好、
+        // 重启游戏之后它还赖在那儿（截图报障）。日志那一路撤掉后，这一栏只剩磁盘上当场能证的依赖问题，
+        // 于是改回一个说得出边界的名字。真正加载不了的（游戏版本过新 / 上游停更）看「维护存疑」。
+        ("missing",   "依赖问题"),
         // 这条不叫"失效"：它含的是 SMAPI 清单给的维护状态（需非官方版/有替代版/已过期…），
         // 实测这些 mod 大多照样被 SMAPI 正常加载，叫"失效"会让人以为不能用。
         ("broken",    "维护存疑"),
@@ -3239,8 +3257,8 @@
     /// <summary>筛选项的悬停解释：只有容易被误读的那条需要。</summary>
     private string? FilterTip(string key) => key switch
     {
-        "broken" => Loc.T("SMAPI 兼容性清单给的维护状态（需非官方版 / 有替代版 / 已失效 / 已过期 / 作者弃养）"),
-        "missing" => Loc.T("依赖缺失 / 被禁 / 过旧，或版本不适用"),
+        "broken" => Loc.T("SMAPI 兼容性清单给的维护状态（需非官方版 / 有替代版 / 已失效 / 已过期 / 作者弃养）—— 游戏版本过新、这版跑不起来的 mod 也在这里"),
+        "missing" => Loc.T("manifest 里写的依赖缺失 / 被禁用 / 版本过旧，或它要的 SMAPI 比本机新"),
         _ => null,
     };
 
@@ -3254,64 +3272,64 @@
     /// Json Assets、Farm Type Manager、Custom Companions、Shop Tile Framework 等框架），
     /// SMAPI 因此跳过 25 个依赖方，而「缺依赖」筛出来只剩 1 条 —— 其余 24 条的依赖在磁盘上确实
     /// 装着，只是关着，而 SMAPI 对「关掉的依赖」和「没装的依赖」处置完全一样。</para>
-    /// <para>「上次启动被 SMAPI 跳过」也在内：不兼容、前置加载失败这两类从 manifest 上看不出来，
-    /// 只能拿日志对账（见 SmapiLoadReport）。</para>
-    /// <para>v1.10.x+：<b>禁用态的行一律不算</b>。SMAPI 压根没看它们（没进加载队列，就不会出现在
-    /// 「Skipped mods」里），拿这一行的依赖问题去指控等于凭空造一条 —— 实机 2026-11-15 用户报
-    /// 「这个 mod 没出现在报错里，却显示缺少此依赖」，就是 21 条禁用态行把「缺依赖」从 11 撑到 20+。
+    /// <para>2026-12-03：删掉两路依赖「上一次 SMAPI 日志」的判据（依赖上次没加载 / 这一行上次被跳过）。
+    /// 那份判决是快照，用户把依赖装好、重启游戏之后它还挂着，于是出现「依赖明明装好了，还显示在
+    /// 无法加载里」。现在这一栏只说<b>磁盘上当场能证</b>的事：manifest 里写的依赖缺没缺、版本够不够、
+    /// 是否被禁用、它要的 SMAPI 比本机新不新。真正的「这版跑不了」（游戏版本过新等）交给上游
+    /// 兼容性清单 → 「维护存疑」。</para>
+    /// <para>v1.10.x+：<b>禁用态的行一律不算</b>。SMAPI 压根没看它们（没进加载队列），拿这一行的
+    /// 依赖问题去指控等于凭空造一条 —— 实机 2026-11-15 用户报「这个 mod 没出现在报错里，却显示
+    /// 缺少此依赖」，就是 21 条禁用态行把「缺依赖」从 11 撑到 20+。
     /// 行内仍照常写红字（一旦启用就会踩），只是不进筛选、不计数。</para></summary>
     private bool HasDepProblem(ModEntry m)
-        => !m.Disabled
-           && (MissingDeps(m).Count > 0
-               || DisabledDeps(m).Count > 0
-               || StaleDeps(m).Count > 0
-               || NotLoadedDeps(m).Count > 0
-               || SmapiTooOldNeed(m) is not null
-               || LastRunSkip(m) is not null);
+        // 「依赖版本过旧」那行红字对已禁用的行<b>照写</b>（见行内模板：它有 disabled 闸的是
+        // 「缺少依赖」和「依赖被禁用」，不是这一条）。既然写得出来，筛选就得找得到 ——
+        // 否则筛选条写 依赖问题 · 0、行里却有红字，用户只会以为筛选坏了
+        //（2026-12-03 实机：完美手册 .PerfectionHandbook 正是这种状态）。
+        => StaleDeps(m).Count > 0
+           || (!m.Disabled
+               && (MissingDeps(m).Count > 0
+                   || DisabledDeps(m).Count > 0
+                   || SmapiTooOldNeed(m) is not null));
 
-    /// <summary>「这次跑不起来」的行按<b>出路</b>分档 —— 横幅上的几行就是这几个数。
-    /// <para>必须互斥：同一行同时缺依赖 + 上游没加载的情况很常见，若各档各算一遍，
+    /// <summary>有依赖问题的行按<b>出路</b>分档 —— 横幅上的几行就是这几个数。
+    /// <para>必须互斥：同一行同时缺依赖 + 依赖被禁的情况很常见，若各档各算一遍，
     /// 用户把横幅上的数加一遍会发现比筛选栏那个总数还多（实机 2026-11-15 就踩过
-    /// 「缺依赖 12 但横幅写 1」的反向版本 —— 数字对不上，整块提示就没人信了）。
-    /// 优先级按「能不能动手」排：去装 &gt; 去开 &gt; 去换版本 &gt; 只能放弃。</para></summary>
-    private enum DepRowKind { None, Missing, DisabledDep, NotLoaded, SelfBroken, SmapiOld }
+    /// 「缺依赖 12 但横幅写 1」的反向版本 —— 数字对不上，整块提示就没人信了）。</para>
+    /// <para>优先级按「能不能动手」排：去装 &gt; 去开 &gt; 去升 SMAPI。
+    /// （2026-12-03 起不再有「只能放弃」那两档 —— 它们来自日志快照，已整条撤掉。）</para></summary>
+    private enum DepRowKind { None, Missing, DisabledDep, SmapiOld }
 
     private DepRowKind DepRowKindOf(ModEntry m)
     {
+        // 与行内红字同一口径（见 HasDepProblem）：这条红字对禁用行也照写，所以先判它、再按禁用挡。
+        if (StaleDeps(m).Count > 0) return DepRowKind.Missing;
         if (m.Disabled) return DepRowKind.None;
-        if (MissingDeps(m).Count > 0 || StaleDeps(m).Count > 0) return DepRowKind.Missing;
+        if (MissingDeps(m).Count > 0) return DepRowKind.Missing;
         if (DisabledDeps(m).Count > 0) return DepRowKind.DisabledDep;
-        if (NotLoadedDeps(m).Count > 0) return DepRowKind.NotLoaded;
-        // 剩下「日志点名跳过、但依赖这边一条都对不上」的：自身不兼容 / DLL 不在 / 上游断了。
-        // 这几条从磁盘上永远看不出来，却是上面那一串的根 —— 必须单独有个数，否则
-        // 12 行里有 5 行在横幅上找不到归属。
-        if (LastRunSkip(m) is not null) return DepRowKind.SelfBroken;
         if (SmapiTooOldNeed(m) is not null) return DepRowKind.SmapiOld;
         return DepRowKind.None;
     }
 
-    /// <summary>横幅的六个数（总 / 缺依赖 / 依赖被禁 / 依赖没加载 / 自身跑不起来 / SMAPI 太旧）。
-    /// 分档要遍历全表 ×（缺依赖集合 + 禁用集合 + 日志匹配），一次渲染会被横幅和筛选栏问好几遍，
-    /// 所以算一次记住 —— 失效点只有两处：重扫（<c>ReindexMods</c>）与日志重读
-    /// （<c>RebuildNotLoadedIndex</c>）。</summary>
-    private (int Total, int Missing, int Off, int Dead, int Self, int SmapiOld)? _depSummaryCache;
+    /// <summary>横幅的四个数（总 / 缺依赖 / 依赖被禁 / SMAPI 太旧）。
+    /// 分档要遍历全表 ×（缺依赖集合 + 禁用集合），一次渲染会被横幅和筛选栏问好几遍，
+    /// 所以算一次记住 —— 失效点只有两处：重扫（<c>ReindexMods</c>）与启禁用/配置变化。</summary>
+    private (int Total, int Missing, int Off, int SmapiOld)? _depSummaryCache;
 
-    private (int Total, int Missing, int Off, int Dead, int Self, int SmapiOld) DepSummary
+    private (int Total, int Missing, int Off, int SmapiOld) DepSummary
     {
         get
         {
             if (_depSummaryCache is { } hit) return hit;
-            int miss = 0, off = 0, dead = 0, self = 0, old = 0;
+            int miss = 0, off = 0, old = 0;
             foreach (var m in _mods)
                 switch (DepRowKindOf(m))
                 {
                     case DepRowKind.Missing: miss++; break;
                     case DepRowKind.DisabledDep: off++; break;
-                    case DepRowKind.NotLoaded: dead++; break;
-                    case DepRowKind.SelfBroken: self++; break;
                     case DepRowKind.SmapiOld: old++; break;
                 }
-            var r = (miss + off + dead + self + old, miss, off, dead, self, old);
+            var r = (miss + off + old, miss, off, old);
             _depSummaryCache = r;
             return r;
         }
@@ -3337,7 +3355,8 @@
                     // v1.1.4：缺依赖筛选 —— 含 ContentPackFor 宿主缺失（SMAPI 同样会 Skipped）
                     // 版本过旧的那批也在这里：SMAPI 对两者的处置是同一条（依赖方不加载）
                     // v1.9.x：manifest 要的 SMAPI 比本机新的也归这里 —— 同样是整条跳过
-                    // v1.10.x：依赖被禁用、日志里上次启动被跳过，一并算「跑不起来的依赖问题」
+                    // v1.10.x：依赖被禁用一并算「跑不起来的依赖问题」
+                    // 2026-12-03：只留「磁盘上当场能证」的这几档（日志快照那两档已撤，见 HasDepProblem）
                     q = q.Where(HasDepProblem);
                     break;
                 case "broken":
@@ -4379,6 +4398,8 @@
     {
         try { await ResolveBrokenAlternativesAsync(targets); }
         catch (Exception ex) { AppLog.Warn("Mods", "[替代版] 名字解析失败: " + ex.Message); }
+        // 这一轮解析出的身份证据跟着落盘：下次冷启动首屏就不必再搜一遍名字。
+        PersistCompatSnapshot(targets);
         if (!_disposed) StateHasChanged();
     }
 
@@ -4386,7 +4407,12 @@
     {
         try
         {
-            var found = new Dictionary<string, (int ModId, string Name)?>();
+            // 从"这一屏已经知道的身份"起步，而不是空字典：这一轮的解析只覆盖 summary 里还认得出
+            // 替代版名字的行，认不出的行一旦被丢，上一轮甚至磁盘快照里解出来的身份就没了 ——
+            // 结果是「维护存疑」行上的中性标签又变回警告徽标（实测 2026-12-03 04:32 真机复现）。
+            var found = new Dictionary<string, (int ModId, string Name)?>(StringComparer.OrdinalIgnoreCase);
+            if (_smapiPrecheckAlt is not null)
+                foreach (var kv in _smapiPrecheckAlt) found[kv.Key] = kv.Value;
             // 快照必须在锁里取：首屏预查与「刷新」可能同时在跑，锁外复制会撞上
             // "Collection was modified"（静态缓存写方就在下面的 lock 里）。
             Dictionary<string, (int ModId, string Name)?> locked;
@@ -4409,9 +4435,11 @@
                 }
                 if (hit is not null) found[m.Folder] = hit.Value;
             }
-            // 「上游叫你去的那一页」当前的版本号 —— 判据②的数据源。两种来源都要覆盖：
-            // 按名字搜出来的（Friends Forever），以及 summary 里直接给链接的（Adventurer's Guild 22591）。
-            var vers = new Dictionary<string, string>();
+            // 「上游叫你去的那一页」当前的版本号 —— 判据②的数据源。同样从已有版本号起步：
+            // 页号这一半留下了、版本那一半被清掉，判据②照样失效（两半必须同进同退）。
+            var vers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (_smapiPrecheckAltVer is not null)
+                foreach (var kv in _smapiPrecheckAltVer) vers[kv.Key] = kv.Value;
             var pages = new Dictionary<string, int>();
             foreach (var m in targets)
             {
@@ -4594,6 +4622,25 @@
             _pendingCategoryAnchor = null;
             try { await JS.InvokeVoidAsync("junigridJs.scrollToCategory", anchor); } catch { }
         }
+        // 2026-11-25：刚装完一包 → 进列表先把它送到眼前（置顶的那一行就在最上面）。
+        // 这一步必须盖住「恢复上次滚动位置」：用户上次可能停在列表中部，恢复回去等于把
+        // 刚下载的那一行留在屏幕外 —— 置顶做了也白做（这就是「感受不到下载完成」的老毛病）。
+        // 每个新下载只跳一次，跳完就交还给用户；否则置顶期间每帧都把人拽回顶部。
+        if (!_initialLoading && _pinnedFolder.Length > 0
+            && !string.Equals(_pinnedScrollDone, _pinnedFolder, StringComparison.OrdinalIgnoreCase))
+        {
+            _pinnedScrollDone = _pinnedFolder;
+            _restoreScroll = -1;
+            _restoreAtBottom = false;
+            _entryRestoreRan = true;
+            _scrollRestoreClassPending = false;
+            try { await JS.InvokeVoidAsync("junigridJs.cancelScrollRestore", ".jg-main"); } catch { }
+            try { await JS.InvokeVoidAsync("junigridJs.setScroll", ".jg-main", 0); } catch { }
+            try { await JS.InvokeVoidAsync("junigridJs.saveScrollKey", "modslist", 0, false); } catch { }
+        }
+        // 2026-12-01：置顶不再按时间到点归位 —— 改为「启动一次游戏」才取消（作者要求），
+        // 由 RecentModPin.NoteGameLaunched + 下面的 Cleared 订阅当场撤掉。这里不再挂等待。
+
         // v0.71.1：从详情页返回时恢复滚动位置 —— setScrollWhenReady 轮询等容器高度足够再设
         // v0.72.0：带上离开时的「是否在底部」标记，恢复器不再用 y>limit 猜底部
         var dedicatedRan = false;
@@ -4822,8 +4869,38 @@
                 string.IsNullOrWhiteSpace(have) ? "?" : have.Trim(), need.Trim()));
         }
         _staleDepsCache[m.Folder] = list;
+        // 诊断：装好之后红字还挂着时，这行日志能当场说清「界面手里的是哪一版的账」。
+        if (list.Count > 0)
+            AppLog.Warn("Mods", "[依赖判定] " + m.Folder + "："
+                + string.Join("；", list.Select(s => $"{s.Uid} 本机={s.Have} 要求={s.Need}")));
         return list;
     }
+
+    /// <summary>「被别人要求到更高版本」的那份账：UID → 谁要它、各要哪一版。
+    /// <para>行内红字原先只长在<b>依赖方</b>那一行；被依赖的那一行（StardewUI 0.6.1）什么都不说，
+    /// 用户翻到它只看见「刚下载」，看不出该换的正是它（实机 2026-12-03 08:25 截图，原话
+    /// 「这个不应该显示缺依赖/依赖版本过旧吗」）。</para>
+    /// <para>这份账<b>只用于显示</b>，不进缺依赖计数、不进「依赖问题」筛选：那两处的口径是
+    /// 「有问题的 mod 数」，把提供方也数进去等于一个依赖算两次。</para></summary>
+    private Dictionary<string, (List<string> Needs, List<ModEntry> Needers)>? _staleAsProviderCache;
+
+    private Dictionary<string, (List<string> Needs, List<ModEntry> Needers)> StaleAsProviderIndex()
+    {
+        if (_staleAsProviderCache is not null) return _staleAsProviderCache;
+        var rows = new List<(ModEntry Mod, IReadOnlyList<string> StaleUids)>();
+        foreach (var m in _mods)
+        {
+            var stale = StaleDeps(m);
+            if (stale.Count == 0) continue;
+            rows.Add((m, stale.Select(s => s.Uid).ToList()));
+        }
+        return _staleAsProviderCache = DependencyRules.StaleProviderIndex(rows);
+    }
+
+    /// <summary>要的版本那一串：<c>≥0.6.4-unofficial-mushymato.0</c>，多父包各要一版时按出现顺序并列。</summary>
+
+    private static string NeedVersionsText(List<string> needs)
+        => string.Join("、", needs.Select(n => "≥" + n));
 
     /// <summary>这一行需要动手的依赖 = 没装的 + 装得不够新的（一键安装那条通道两者同走）。
     /// 「同页分支」除外：解析到的页面当前主文件就是本机已装的那份（UID 不同），再下也是
@@ -4978,9 +5055,26 @@
                 }
                 else if (res.Status == InstallService.DependencyResolveStatus.NotFound)
                 {
-                    // 只在这时才记成「问过了」—— 行内那句「未找到对应 mod」由它授权
-                    _depNameNoMatch[u] = 1;
-                    await InvokeAsync(StateHasChanged);
+                    // ④ 剩余法（v1.3.8）：UID 与页面名毫无字面对应时（DH.Kiyuga.Main →
+                    // 「Downhill Project - Expanded Map for Custom NPCs」），父包前置表做减法后
+                    // 只剩一行，那就是它。失败才记成「问过了」—— 行内那句「未找到对应 mod」由它授权。
+                    InstallService.DependencyDisplayInfo? byRest = null;
+                    try
+                    {
+                        byRest = await Installer.ResolveByParentRemainderAsync(u, ParentNexusIdsForDep(u),
+                            InstalledNexusIds(), TotalMissingUids);
+                    }
+                    catch (Exception ex) { AppLog.Warn("Mods", "依赖剩余法失败 " + u + ": " + ex.Message); }
+                    if (byRest is { } restInfo)
+                    {
+                        _depNames[u] = restInfo;
+                        await InvokeAsync(StateHasChanged);
+                    }
+                    else
+                    {
+                        _depNameNoMatch[u] = 1;
+                        await InvokeAsync(StateHasChanged);
+                    }
                 }
                 // Unknown（没问到）：不记账，等下一次重扫/进页再试
             }
@@ -4988,6 +5082,11 @@
             finally { _depNameResolving.TryRemove(u, out _); }
         }));
     }
+
+    /// <summary>本机这些 mod 各自来自哪一页（去重）。剩余法用它扣掉"页面上写着、但明显已经装着"的行 ——
+    /// 不扣掉，减法永远剩不止一行，那条通道就只是个摆设。</summary>
+    private List<int> InstalledNexusIds()
+        => _mods.Where(m => m.NexusModId is > 0).Select(m => m.NexusModId!.Value).Distinct().ToList();
 
     /// <summary>这个依赖是被哪些已装 mod 声明为前置的 → 那些父包的 Nexus 页面号。
     /// 官网的 Requirements 表（作者手填、每行直接带 modId）挂在<b>父包</b>身上，
@@ -5057,23 +5156,8 @@
         }
     }
 
-    /// <summary>「依赖装着、启用着、上次却没加载起来」的 UID（去重）。
-    /// v1.10.x+：横幅上那一行已经撤了（<b>没有按钮</b>，只能换版本或修好它本身），
-    /// 只剩 <see cref="DepSummary"/> 里的 <c>Dead</c> 那个数进总数、进标题的悬停拆账。</summary>
-    private List<string> NotLoadedDepUids()
-    {
-        var set = new List<string>();
-        foreach (var m in _mods)
-        {
-            if (m.Disabled) continue;
-            foreach (var (uid, _) in NotLoadedDeps(m))
-                if (!set.Contains(uid, StringComparer.OrdinalIgnoreCase)) set.Add(uid);
-        }
-        return set;
-    }
-
     /// <summary>全部「装着、被禁用、且确实有已启用 mod 依赖它」的 UID（去重）。
-    /// 横幅那句「另有 N 个依赖被禁用」与「全部启用」共用这一份清单。</summary>
+    /// 横幅那句「依赖装着，但被禁用了」与「全部启用」共用这一份清单。</summary>
     private List<string> AllDisabledDepUids()
     {
         var set = new List<string>();
@@ -5141,128 +5225,6 @@
     /// 实际跑 4.5.1）。判据在 <see cref="DependencyRules.SmapiTooOldNeed"/>，测试舱直接跑它。</summary>
     private string? SmapiTooOldNeed(ModEntry m)
         => DependencyRules.SmapiTooOldNeed(m.MinApiVersion, _smapiVersion);
-
-    // ------------------------------------------------------------------
-    // v1.10.x：拿上一次启动的 SMAPI 日志对账
-    // ------------------------------------------------------------------
-    /// <summary>上次启动 SMAPI 说了什么「这些 mod 没加载进去」。只读不写；日志变了（mtime/长度）
-    /// 才重新解析。<see cref="SmapiLoadReport.Empty"/> = 没有日志或读不到，界面一律不指控。</summary>
-    private SmapiLoadReport _loadReport = SmapiLoadReport.Empty;
-
-    /// <summary>日志「读过了」—— 无论读到没有、读成没读成。横幅等这个标记再画：
-    /// 日志是异步读的，首帧那份空报告会把数字算小，画出来就是一帧「1 个 mod 跑不起来」再跳成 12。</summary>
-    private bool _loadReportChecked;
-
-    /// <summary>上次启动被 SMAPI 跳过的行：UniqueID → 跳过原因。依赖判据的<b>第四档</b>靠它。
-    /// <para>实机 2026-11-15：SMAPI 跳过 11 条，面板「缺依赖」只报 1 条 —— 另外 6 条（Warp Network、
-    /// Durin's Rest 全家）的前置在磁盘上装着、启用着，只是<b>它自己这次也没起来</b>
-    /// （AeroCore 不兼容当前游戏版本、AntiSocial NPCs 的 DLL 不在）。这一环在 manifest 上
-    /// 一个字都看不出来，只能拿日志对账。</para></summary>
-    private Dictionary<string, SmapiLoadReport.Skip> _notLoadedByUid = new(StringComparer.OrdinalIgnoreCase);
-
-    private readonly Dictionary<string, List<(string Uid, SmapiLoadReport.Skip Skip)>> _notLoadedDepsCache
-        = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>拿日志重算「哪些已启用的行上次没加载起来」。<see cref="_loadReport"/> 或 mod 列表一变就要重来。</summary>
-    private void RebuildNotLoadedIndex()
-    {
-        var map = new Dictionary<string, SmapiLoadReport.Skip>(StringComparer.OrdinalIgnoreCase);
-        if (_loadReport.Any)
-            foreach (var m in _mods)
-            {
-                if (m.Disabled || string.IsNullOrWhiteSpace(m.UniqueID)) continue;
-                var s = _loadReport.Match(m.Name, m.Version);
-                if (s is not null) map[m.UniqueID.Trim()] = s;
-            }
-        _notLoadedByUid = map;
-        _notLoadedDepsCache.Clear();
-        _depSummaryCache = null;
-        // ⚠ 分组结果也必须作废：它的缓存键是（_mods / 已装 UID / 筛选 / 搜索 / 排序 / 分类版本），
-        // <b>不含日志这一路</b>。而从详情页返回时组件是新建的 —— 首帧 _loadReport 还是 Empty，
-        // 筛选先按「只有 manifest 层面的问题」算出一份结果并缓存；日志 200ms 后到、横幅跟着变成 12，
-        // 列表却命中旧缓存停在 1 行。实机 2026-11-15 用户看到的就是「横幅说 12，列表只有 1 行」。
-        _groupsCache = null;
-    }
-
-    /// <summary>这一行依赖里「装着、启用着、上次却没加载起来」的那批（连同原因）。
-    /// SMAPI 对它们的处置与「没装」完全一样：依赖方整条 Skipped。</summary>
-    private List<(string Uid, SmapiLoadReport.Skip Skip)> NotLoadedDeps(ModEntry m)
-    {
-        if (_notLoadedDepsCache.TryGetValue(m.Folder, out var cached)) return cached;
-        var result = new List<(string Uid, SmapiLoadReport.Skip Skip)>();
-        if (_notLoadedByUid.Count > 0)
-            foreach (var d in m.Dependencies.Concat(m.ContentPackIds))
-            {
-                var dep = d?.Trim();
-                if (string.IsNullOrWhiteSpace(dep)) continue;
-                if (!_notLoadedByUid.TryGetValue(dep, out var skip)) continue;
-                if (result.Any(x => x.Uid.Equals(dep, StringComparison.OrdinalIgnoreCase))) continue;
-                result.Add((dep, skip));
-            }
-        _notLoadedDepsCache[m.Folder] = result;
-        return result;
-    }
-
-    /// <summary>被跳过的原因压成半句话 —— 塞在行内红字里，不能整段搬 SMAPI 原文。</summary>
-    private string SkipShadow(SmapiLoadReport.Skip s) => s.Kind switch
-    {
-        SmapiLoadReport.SkipKind.Incompatible => Loc.T("不兼容当前游戏版本"),
-        SmapiLoadReport.SkipKind.BlockedByDep => Loc.F("它的前置「{0}」也没加载", s.Detail),
-        SmapiLoadReport.SkipKind.MissingDeps => Loc.T("它自己缺前置"),
-        SmapiLoadReport.SkipKind.DllMissing => Loc.F("缺 {0} 文件，装坏了", s.Detail),
-        _ => string.IsNullOrWhiteSpace(s.Detail) ? Loc.T("没能加载") : s.Detail,
-    };
-
-    /// <summary>这一行上次启动是不是被 SMAPI 挡在门外（不兼容 / 前置没加载）。null = 没这事。
-    /// 名字取 manifest 的 Name —— 备注改名时 SMAPI 打印的也是改名后的那个。</summary>
-    private SmapiLoadReport.Skip? LastRunSkip(ModEntry m)
-        => m.Disabled ? null : _loadReport.Match(m.Name, m.Version);
-
-    private async Task RefreshSmapiLoadReportAsync()
-    {
-        var rep = await Task.Run(() => SmapiLoadReport.Load(LauncherService.SmapiLogPath));
-        if (_disposed) return;
-        await InvokeAsync(() =>
-        {
-            _loadReport = rep;
-            // 日志「读过了」（哪怕没有日志、读失败）—— 横幅只在这之后才画。
-            // 否则首帧那张横幅会拿空报告算一遍：写着「1 个 mod 跑不起来」，
-            // 200ms 后跳成 12，看着像程序先误报再纠正（实机 2026-11-15）。
-            _loadReportChecked = true;
-            // 日志换了 ⇒ 「哪些依赖上次没起来」跟着换，否则行内红字会停在上一轮结论上。
-            RebuildNotLoadedIndex();
-            StateHasChanged();
-        });
-    }
-
-    /// <summary>「上次未加载」的说明文案。时间必须带上 —— 它是快照，不是现在的判定。</summary>
-    private string SkipTip(ModEntry m, SmapiLoadReport.Skip s)
-    {
-        var when = _loadReport.LogWriteTime == default
-            ? "" : Loc.F("（{0:MM-dd HH:mm} 那次启动）", _loadReport.LogWriteTime);
-        // 上游已经判死（停更 / 失效 / 过期）的行，不能再说「换一个适配这版游戏的版本」——
-        // 对 AeroCore 这种 2021 年就停更、作者弃养的 mod，这句话等于让人去找一个不存在的版本
-        // （实机 2026-11-15 用户盯着这句问「那我去哪换」，而兼容性库早就写着 abandoned）。
-        var upstreamDead = _smapiPrecheckStatus is not null
-            && _smapiPrecheckStatus.TryGetValue(m.Folder, out var st) && IsBadCompatStatus(st)
-            && st is "abandoned" or "broken" or "obsolete";
-        if (upstreamDead && s.Kind == SmapiLoadReport.SkipKind.Incompatible)
-            return Loc.F("SMAPI 上次启动没加载它{0}：不兼容当前游戏版本，上游也已停更 —— 没有可换的新版，只能停用或换替代",
-                when);
-        return s.Kind switch
-        {
-            SmapiLoadReport.SkipKind.Incompatible
-                => Loc.F("SMAPI 上次启动没加载它{0}：不兼容当前游戏版本，需要换一个适配这版游戏的版本", when),
-            SmapiLoadReport.SkipKind.BlockedByDep
-                => Loc.F("SMAPI 上次启动没加载它{0}：它要的前置「{1}」自己也没加载起来", when, s.Detail),
-            SmapiLoadReport.SkipKind.MissingDeps
-                => Loc.F("SMAPI 上次启动没加载它{0}：缺前置 {1}", when, s.Detail),
-            SmapiLoadReport.SkipKind.DllMissing
-                => Loc.F("SMAPI 上次启动没加载它{0}：安装不完整，manifest 写的「{1}」不在文件夹里（重装这一版）", when, s.Detail),
-            _ => Loc.F("SMAPI 上次启动没加载它{0}：{1}", when, s.Detail),
-        };
-    }
-
 
     /// <summary>uids 为 null = 全部缺失依赖；否则只装这一批（传给确认弹窗与安装管线）。</summary>
     private void AskInstallMissingDeps(List<string>? uids)
@@ -5426,6 +5388,21 @@
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
+            // 2026-11-25：刚下载完的那一包顶到队首（RecentModPin 由安装落盘处登记）。
+            // 只把这一组拎出来插到 0 号位：后面按分类分段时，段序由 SectionRank 认这一组所在的
+            // 分类给 -1 保证段头也跟着上去；.OrderBy 是稳定排序，队首的组在同段内仍是第一行。
+            // 认不出来的（装完就删了 / 筛选把它滤掉了）当没有，列表按原样排。
+            var recent = RecentUnit(units);
+            _pinnedFolder = recent is null ? "" : RecentModPin.Folder;
+            _pinnedCat = null;
+            if (recent is not null && !ReferenceEquals(units[0], recent))
+            {
+                var pinnedFirst = new List<ModGroup>(units.Count) { recent };
+                foreach (var u in units)
+                    if (!ReferenceEquals(u, recent)) pinnedFirst.Add(u);
+                units = pinnedFirst;
+            }
+
             // v1.3.47：自定义分类不再是一种「排序方式」—— 有分类就分段显示（重开应用也在），
             // 排序方式只决定段内顺序。段可折叠（折叠时只留段头一行）。
             // v1.3.48：段之间认「标签是哪一刻建的」—— ModUserCategoryOrder 是建分类时追加的
@@ -5446,8 +5423,15 @@
                 // 「名单序号倒排 + 未分类垫底」，和拖动的 VisibleSectionOrder 口径不一致 ——
                 // 拖未分类算出来和原样完全相等，被当成「挪了个寂寞」丢掉（2026-11-09 用户反馈）。
                 var dispOrder = CategoryDisplayOrder();
+                // 2026-11-25：刚下载那一行所在的分类段整体排到最前 —— 「连同分类标签一起置顶」，
+                // 不这么做只会把那一行顶到段口，段头还留在原来的位置，用户看到的仍是一根
+                // 别处的段头 + 一行没头没脑的 mod。
+                var pinCat = recent is null ? null : CategoryOfUnit(recent);
+                _pinnedCat = pinCat;
                 int SectionRank(string c)
                 {
+                    if (pinCat is not null && string.Equals(c, pinCat, StringComparison.OrdinalIgnoreCase))
+                        return -1;
                     var i = dispOrder.FindIndex(x => string.Equals(x, c, StringComparison.OrdinalIgnoreCase));
                     return i < 0 ? int.MaxValue : i;         // 没登记的段排最后
                 }
@@ -5455,6 +5439,17 @@
                     .OrderBy(u => SectionRank(CategoryOfUnit(u)))
                     .ThenBy(u => CategoryOfUnit(u), StringComparer.OrdinalIgnoreCase)
                     .ToList();
+
+                // 那一段要是收起的，替用户展开一次 / 捆绑包要是折起的，也展开一次 ——
+                // 不展开的话「已置顶」在屏幕上只是一根段头（或者一行「（N 个）」），
+                // 用户还是看不到新装的那一行。每个新下载只做一次：之后用户手动收起来就听他的。
+                if (pinCat is not null
+                    && !string.Equals(_pinExpandedFor, RecentModPin.Folder, StringComparison.OrdinalIgnoreCase))
+                {
+                    _pinExpandedFor = RecentModPin.Folder;
+                    _collapsedCats.Remove(pinCat);
+                    if (recent is not null && recent.Key.Length > 0) _groupOpen[NormGroupKey(recent.Key)] = true;
+                }
 
                 // ⚠ 先把行序排好再问能不能分段：登记表按「段在屏幕上出现的先后」定同名分类的次序
                 segmented = BuildCategorySections(units);
@@ -5489,8 +5484,9 @@
             }
             if (!segmented)
             {
-                // 平铺视图：一个段头都不画
+                // 平铺视图：一个段头都不画（也没有「段」可顶，置顶只体现为这一行排最前）
                 _categorySections = new List<CategorySection>();
+                _pinnedCat = null;
                 foreach (var u in units)
                 {
                     u.SectionHeader = null;
@@ -5559,6 +5555,52 @@
     private string? _groupsKeySort;
     private int _groupsKeyCategoryRev;
     private string? _groupsKeyLanguage;
+
+    // ── 2026-11-25 刚下载置顶 ─────────────────────────────────────────────
+    /// <summary>「刚下载」这一包：空 = 这一帧没有要置顶的。<see cref="_pinExpandedFor"/> 记住
+    /// 已经替哪一个新下载展开过分类段/捆绑包 —— 同一次下载只展开一次，之后用户手动收起就听他的。</summary>
+    private string _pinExpandedFor = "";
+
+    /// <summary>本帧真正顶上去了的那一包（顶层目录名）。行底色/标签认它而不是直接读
+    /// <see cref="RecentModPin"/> —— 列表是缓存的：置顶过期后行要等下一次重算才回到原位，
+    /// 标签却每帧现算，两者错开就会出现「还在最上面、但已经没有『刚下载』了」的半截状态。</summary>
+    private string _pinnedFolder = "";
+
+    /// <summary>本帧顶上去了的那一段分类（null = 没有）。供 <see cref="RenderedGroups"/> 的兜底
+    /// 重排认 —— 它按 <c>CategorySection.Index</c> 排序，不认人的话会把刚上去的段头打回原位。</summary>
+    private string? _pinnedCat;
+
+    /// <summary>已经把哪个新下载「送到眼前」过（滚到顶部）—— 每个新下载只跳一次。
+    /// static：进详情页再回来组件会重建，字段活不过一次页面切换，那就成了「每返回一次
+    /// 都被拽回顶部」。</summary>
+    private static string _pinnedScrollDone = "";
+
+    /// <summary>刚下载完、这一帧要顶到最上面的那一组（没装完 / 已启动过游戏 / 被筛选滤掉 → null）。
+    /// 认的是<b>顶层目录</b>（<see cref="RecentModPin.IsUnder"/> 与分类登记同一口径）：
+    /// 往一个已装的捆绑包里多装一个子包时，整包跟着上去，而不是只把那一行子包拎出来。</summary>
+    private static ModGroup? RecentUnit(IReadOnlyList<ModGroup> units)
+    {
+        if (!RecentModPin.IsActive) return null;
+        var pinned = RecentModPin.Folder;
+        foreach (var u in units)
+            foreach (var m in u.Items)
+                if (RecentModPin.IsUnder(m.Folder, pinned)) return u;
+        return null;
+    }
+
+    /// <summary>这一行是不是刚下载的那一包里的 —— 行底色与「刚下载」标签共用这一处判据。</summary>
+    private bool IsRecentRow(ModEntry m) => RecentModPin.IsUnder(m.Folder, _pinnedFolder);
+
+    /// <summary>游戏启动了（<see cref="RecentModPin.NoteGameLaunched"/>）→ 置顶与标签当场撤掉。
+    /// <para>用户很可能就停在 Mods 页点顶栏的启动按钮，此时不会有任何导航，组件也不会重建；
+    /// 不作废分组缓存并重画，那颗「刚下载」会一直挂到下一次重扫。</para></summary>
+    private void OnRecentPinCleared() => _ = InvokeAsync(() =>
+    {
+        if (_disposed) return;
+        _groupsCache = null;
+        _pinExpandedFor = "";
+        StateHasChanged();
+    });
 
     // ── v1.3.29 渐进渲染 ──────────────────────────────────────────────
     // 实测（2026-11-04）：切到 Mods 页 UI 线程被占 344ms，而把列表用搜索框滤成 0 行后
@@ -5690,8 +5732,14 @@
             }
         }
         // 补进来的排在末尾，按段序重排（Index 来自 _categorySections，已按「最新建的在最上」编好）
+        // 2026-11-25：但刚下载的那一段要留在最前 —— 这里按 Index 排会把 Groups 里给的 -1 抹掉，
+        // 段头又被打回它原来的位置（置顶只剩一行 mod 挂着别人的段头）。
         if (sections.Count > 1)
-            sections = sections.OrderBy(s => s.Index < 0 ? int.MaxValue : s.Index).ToList();
+            sections = sections
+                .OrderBy(s => _pinnedCat is not null
+                              && string.Equals(s.Key, _pinnedCat, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                .ThenBy(s => s.Index < 0 ? int.MaxValue : s.Index)
+                .ToList();
         return sections;
     }
 
@@ -5988,6 +6036,8 @@
         PackThumbService.Changed += OnThumbsChanged;
         // v1.06.7：顶栏点「当前页」Mod 管理图标 → 重新扫描 + 重新检查更新
         PageRefresh.OnRefresh += OnPageRefresh;
+        // 2026-12-01：游戏启动 → 「刚下载」置顶/标签当场撤掉（用户可能就停在本页点的启动）
+        RecentModPin.Cleared += OnRecentPinCleared;
         // v1.8.x：本地压缩包送达（WPF 拖放 / 文件对话框）→ 取走并安装
         Delivery.Delivered += OnLocalPackDelivered;
         // 拖入时本页可能还没挂载（用户停在别的页，MainLayout 导航过来才建这个组件）。
@@ -6272,8 +6322,6 @@
                 _smapiVersion = Game.ProbeSmapiVersion(Cfg.Current.GamePath, freshRead: true);
                 _svSmapiPath = Cfg.Current.GamePath;
                 _svSmapiVersionCache = _smapiVersion;
-                // 刷新 = 上一轮游戏可能刚跑过，日志对账要跟着重读（进度条那一屏也才有话说）
-                _ = GuardedFireAndForget(RefreshSmapiLoadReportAsync(), "SMAPI 日志对账");
                 _smapiIcon = Game.GetSmapiIconDataUri(Cfg.Current.GamePath, Cfg.Current.SmapiLauncherExe);
                 // v1.1.8：旧版游戏必须查对应 tag，不能刷成 latest 4.x
                 _smapiUpdate = SmapNeedsOld
@@ -6324,6 +6372,7 @@
         Installer.OnChanged -= OnInstallerChanged;
         PackThumbService.Changed -= OnThumbsChanged;
         PageRefresh.OnRefresh -= OnPageRefresh;
+        RecentModPin.Cleared -= OnRecentPinCleared;
         Delivery.Delivered -= OnLocalPackDelivered;
         // vNext：留下扫描快照 —— 从其它页回来时先用它秒显列表，后台再重扫磁盘
         _svMods = _mods;
@@ -6421,8 +6470,6 @@
 
     protected override async Task OnInitializedAsync()
     {
-        // 上一次启动 SMAPI 的跳过清单：后台读日志，别占首帧（它要读 ErrorLogs 里那份 50KB+ 的文本）
-        _ = GuardedFireAndForget(RefreshSmapiLoadReportAsync(), "SMAPI 日志对账");
         // vNext：进页两条路 —— ①有跨页快照（从其它页回来）：直接用快照秒显列表，
         // 磁盘重扫丢到后台，扫完无感替换；②冷启动无快照：shimmer 骨架 + 后台线程扫描。
         if (_svMods is { Count: > 0 } snap)
@@ -6473,6 +6520,9 @@
         // v1.06.7：必须在 Rescan 之后恢复远端版本标记 —— _mods 就绪后按 folder 回填
         // 「⇑ 可更新」状态（快照路径同样要跑：新实例的 _states 是空的）。
         ApplyKnownRemoteVersions();
+        // 兼容性判定先读磁盘快照（一个 JSON，同步读完），第一帧就把「维护存疑」的徽标和计数点亮：
+        // 网络那一轮随后覆盖。以前这里只有网络一条路，网慢/断网就是整列空白。
+        SeedCompatFromSnapshot();
         StateHasChanged();
         // v1.2.6：「维护存疑」原先只在跑过一轮更新检查后才有数据，第一次进页整列徽标和筛选
         // 计数都是空的，看着像这功能没生效。首屏就单独预查一次 —— 免 Key、一次批量请求、
@@ -6680,11 +6730,9 @@
         // v1.2.5：缺失依赖缓存随重扫一并失效（依赖列表与 UID 集合都只在重扫时变化）
         _missingDepsCache.Clear();
         _staleDepsCache.Clear();
+        _staleAsProviderCache = null;   // 由 _staleDepsCache 派生，同生同灭
         _disabledDepsCache.Clear();
         _depSummaryCache = null;
-        // 依赖链第四档（「装着、启用着、上次却没起来」）按新列表重算 —— 启禁用一改，
-        // 谁是「已启用但被日志跳过」也跟着变。
-        RebuildNotLoadedIndex();
         var __rB = __rsw.ElapsedMilliseconds;
         // 分类 / 安装账 / 备注这些「描述这一版 Mods 里有什么」的账按游戏版本分账
         // （见 ModsIndexStore）。重扫是最稳的检查点：切完版本还没重启、Steam 在外头
@@ -8594,6 +8642,14 @@
     private static string DisabledName(string folder, bool disabled)
     {
         var parts = folder.Replace('\\', '/').Split('/');
+        // Portraiture 肖像子包：禁用 = 搬进 Portraits.disabled/（点前缀对 Portraiture 无效，
+        // 它枚举 Portraits/ 时不跳过 . 目录 —— 反编译 1.12.1 实测），缓存键要跟着段名走
+        if (parts.Length >= 3 && ModService.IsPortraitsSegment(parts[1]))
+        {
+            parts[1] = disabled ? "Portraits.disabled" : "Portraits";
+            parts[^1] = parts[^1].TrimStart('.');
+            return string.Join('/', parts);
+        }
         if (disabled)
         {
             var name = parts[^1];
@@ -8633,7 +8689,8 @@
     /// "Bundle"，所以一个捆绑包从头到尾就是一次改名（SMAPI 跳过任意层级的 . 前缀目录，顶层带点整棵不加载）。
     /// 父行整包开关与工具条批量共用这一条，两条路不会走出两种磁盘状态。</summary>
     public static List<string> TopLevelsOf(IEnumerable<string> folders)
-        => folders.Select(f => f.Split('/')[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        => folders.Select(f => ModService.IsPortraiturePackPath(f) ? f : f.Split('/')[0])
+           .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     /// <summary>这一次启禁要动的目录清单。
     /// <b>关</b>：只折顶层，一个捆绑包一次改名。
@@ -8657,6 +8714,15 @@
     private static IEnumerable<string> PreSwitchNames(string normalized)
     {
         yield return normalized;                    // 禁用前、以及本来就没点前缀的子包
+        // 肖像子包的「改名」是 Portraits/ ↔ Portraits.disabled/ 换段，不是末段加点
+        if (ModService.IsPortraiturePackPath(normalized))
+        {
+            var pp = normalized.Split('/');
+            pp[1] = pp[1].Equals("Portraits", StringComparison.OrdinalIgnoreCase)
+                ? "Portraits.disabled" : "Portraits";
+            yield return string.Join('/', pp);
+            yield break;
+        }
         var i = normalized.IndexOf('/');
         var top = i < 0 ? normalized : normalized[..i];
         if (top.Length == 0) yield break;
@@ -9056,6 +9122,14 @@
     /// 的行先不落徽标，免得玩家看到徽标闪一下又消失（徽标与筛选计数同时受控，两者永远一致）。</summary>
     private bool _altEvidencePending;
 
+    /// <summary>首屏是否已经从磁盘快照回填过（<see cref="SeedCompatFromSnapshot"/>）。
+    /// 回填过的行，证据是上一轮完整跑完留下的，不需要再按"在路上"压着不报。</summary>
+    private bool _compatSeededFromDisk;
+
+    /// <summary>本会话是否已经发起过兼容性预查。有磁盘快照时首屏就有徽标，
+    /// 但网络那一轮<b>照旧要跑</b>（清单会变、游戏会更新），只是不重复发起。</summary>
+    private bool _compatRefreshStarted;
+
     /// <summary>版本号归一（去空白与开头的 v），只用于"是不是同一版"的相等判断。</summary>
     internal static string NormVersion(string? s) => (s ?? "").Trim().TrimStart('v', 'V');
 
@@ -9184,19 +9258,132 @@
         return all;
     }
 
+    /// <summary>首屏从磁盘快照回填 smapi.io 兼容性判定（见 <see cref="SmapiCompatSnapshot"/>）。
+    ///
+    /// <para>不这么做的话，「维护存疑」的徽标和计数要等一轮网络请求才出现 —— 网慢就空白几秒，
+    /// 断网就一直空白。「这个 mod 在当前游戏版本上是不是有问题」本来就是慢变事实，
+    /// 上一轮查到的结论直接拿来用完全够，网络那一轮随后覆盖。</para>
+    ///
+    /// <para>只填<b>当前装着的这些行</b>（按 UniqueID 对键）：快照里可能还留着已经删掉的 mod，
+    /// 那些行不存在，也就没人问它们。回填后把「证据在路上」标记落下 —— 快照里存的摘要已经
+    /// 带上了上一轮解析完的替代版信息，再按"在路上"压着不报，等于自己把徽标藏起来。</para>
+    ///
+    /// <para><b>不</b>回填 <c>_smapiPrecheck</c>（快道给的最新版本号）：那一格喂的是「⇑ 可更新」
+    /// 判定，过期几天就可能把已经追平的行标成可更新，而它本来就有一份自己的持久化账
+    /// （<c>ModUpdateFingerprints</c> / <c>ApplyKnownRemoteVersions</c>）。这里只借"维护状态"
+    /// 这一路 —— 它才是首屏必须马上有的东西。</para></summary>
+    private void SeedCompatFromSnapshot()
+    {
+        if (_compatSeededFromDisk || _mods.Count == 0) return;
+        _compatSeededFromDisk = true;
+        var snap = SmapiCompatSnapshot.LoadForRead();
+        if (snap.Entries.Count == 0) return;
+
+        static string KeyOf(ModEntry m) =>
+            string.IsNullOrEmpty(m.UniqueID) ? $"FAKE.Nexus.{m.NexusModId ?? 0}" : m.UniqueID;
+
+        var url = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var status = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var summary = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var mainVer = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var alt = new Dictionary<string, (int ModId, string Name)?>(StringComparer.OrdinalIgnoreCase);
+        var altVer = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in _mods)
+        {
+            if (!snap.Entries.TryGetValue(KeyOf(m), out var e)) continue;
+            url[m.Folder] = e.Url;
+            status[m.Folder] = e.Status;
+            summary[m.Folder] = e.Summary;
+            mainVer[m.Folder] = e.MainVer;
+            if (e.AltId > 0)
+            {
+                alt[m.Folder] = (e.AltId, e.AltName ?? "");
+                if (!string.IsNullOrWhiteSpace(e.AltVer)) altVer[m.Folder] = e.AltVer;
+                // 顺手喂两个进程内缓存：一是不必再按名字去 N 网搜一遍（省掉 N 个请求），
+                // 二是「那页当前版本」已经有了，判据②离线也成立 —— 断网时徽标才判得准。
+                var ck = string.IsNullOrEmpty(m.UniqueID) ? m.Folder : m.UniqueID;
+                lock (SmapiAltCache) SmapiAltCache.TryAdd(ck, (e.AltId, e.AltName ?? ""));
+                if (!string.IsNullOrWhiteSpace(e.AltVer))
+                    lock (SmapiPageVerCache) SmapiPageVerCache.TryAdd(e.AltId, e.AltVer!);
+            }
+        }
+        if (status.Count == 0) return;
+
+        _smapiPrecheckUrl = url;
+        _smapiPrecheckStatus = status;
+        _smapiPrecheckSummary = summary;
+        _smapiPrecheckMainVer = mainVer;
+        // 身份证据用"补空"的方式并入：首屏是同步路径，正常不会有别处正在填，
+        // 但补空比对整体赋值安全 —— 万一将来有人把这个调用挪到网络那一轮之后，也不会把新数据盖掉。
+        if (alt.Count > 0)
+        {
+            _smapiPrecheckAlt ??= new Dictionary<string, (int ModId, string Name)?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in alt) _smapiPrecheckAlt.TryAdd(kv.Key, kv.Value);
+        }
+        if (altVer.Count > 0)
+        {
+            _smapiPrecheckAltVer ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in altVer) _smapiPrecheckAltVer.TryAdd(kv.Key, kv.Value);
+        }
+        _altEvidencePending = false;
+        AppLog.Info("Mods", $"[维护存疑] 首屏用磁盘快照回填 {status.Count} 条"
+            + $"（其中替代版身份 {alt.Count} 条；快照存于 {snap.SavedAt:yyyy-MM-dd HH:mm}，游戏 {snap.GameVersion ?? "-"}）");
+    }
+
+    /// <summary>把这一轮查到的判定写回磁盘快照。后台写，不挡界面。
+    /// <para>替代版身份（页号 / 页名 / 那页当前版本）也在内：这三样是「你已经在跑社区接手版」
+    /// 的②③两条判据的数据源，只活在内存里的话，冷启动首屏就只有 summary 那一条证据可用，
+    /// 该判成中性标签的行会先挂一次警告徽标等网络回来改口 —— 与「上来直接就能读到」相违。</para></summary>
+    private void PersistCompatSnapshot(List<ModEntry> targets)
+    {
+        static string KeyOf(ModEntry m) =>
+            string.IsNullOrEmpty(m.UniqueID) ? $"FAKE.Nexus.{m.NexusModId ?? 0}" : m.UniqueID;
+
+        var payload = new List<KeyValuePair<string, SmapiCompatSnapshot.Entry>>();
+        foreach (var m in targets)
+        {
+            var k = KeyOf(m);
+            if (!SmapiPrecheckCache.TryGetValue(k, out var h)) continue;
+            var e = new SmapiCompatSnapshot.Entry
+            {
+                Url = h.Url, Status = h.Status, Summary = h.Summary, MainVer = h.MainVer, At = h.At,
+            };
+            // 页号与那页版本必须成对落盘：只有页号会让判据②空转，只有版本会让判据③空转。
+            if (_smapiPrecheckAlt is not null && _smapiPrecheckAlt.TryGetValue(m.Folder, out var a) && a is { } alt)
+            {
+                e.AltId = alt.ModId;
+                e.AltName = alt.Name;
+                if (_smapiPrecheckAltVer is not null && _smapiPrecheckAltVer.TryGetValue(m.Folder, out var av))
+                    e.AltVer = av;
+            }
+            payload.Add(new(k, e));
+        }
+        if (payload.Count == 0) return;
+        var gameVer = _gameVer;
+        var apiVer = ApiVersionForPrecheck();
+        _ = GuardedFireAndForget(Task.Run(() => SmapiCompatSnapshot.Remember(payload, gameVer, apiVer)),
+            "写兼容性快照");
+    }
+
     /// <summary>首屏后台跑一次 smapi.io 兼容性预查，让「维护存疑」的徽标和计数不用等
-    /// 手动更新检查。失败只记日志：这屏还有别的来源，预查缺席顶多是少几个徽标，不该弹错误。</summary>
+    /// 手动更新检查。失败只记日志：这屏还有别的来源，预查缺席顶多是少几个徽标，不该弹错误。
+    /// <para>有磁盘快照时徽标首屏就在（<see cref="SeedCompatFromSnapshot"/>），但这一轮照旧要跑 ——
+    /// 清单会变、游戏会更新，快照只负责"先看得见"，不负责"永远正确"。</para></summary>
     private async Task KickoffCompatPrecheck()
     {
         try
         {
-            if (_disposed || _smapiPrecheckStatus is not null) return;
+            if (_disposed || _compatRefreshStarted) return;
+            _compatRefreshStarted = true;
             var targets = _mods.Where(m => !string.IsNullOrWhiteSpace(m.UniqueID)).ToList();
             if (targets.Count == 0) return;
             await SmapiBatchPrecheck(targets);
             if (_disposed) return;
             await ResolveBrokenAlternativesAsync(targets);
             if (_disposed) return;
+            // 替代版身份是第二批查询才有的，前面那次落盘还没有它 —— 这里补一次，
+            // 否则下次冷启动又只剩 summary 一条证据可用（首屏会先误挂警告徽标）。
+            PersistCompatSnapshot(targets);
             await InvokeAsync(StateHasChanged);
         }
         catch (Exception ex)
@@ -9212,16 +9399,23 @@
         // 守卫必须在清空之前：另一轮正在跑的话，这里一清就把人家填好的结果抹掉了。
         if (DateTime.UtcNow - _precheckKickUtc < PrecheckDedupeWindow) return;
         _precheckKickUtc = DateTime.UtcNow;
-        _smapiPrecheck = null;
-        _smapiPrecheckUrl = null;
-        _smapiPrecheckStatus = null;
-        _smapiPrecheckSummary = null;
-        _smapiPrecheckMainVer = null;
+        // 已经有数据（磁盘快照回填 / 上一轮结果）时<b>不清空</b>：清了就是徽标先消失再出现，
+        // 网络一抖更是整列空到底。结果会在下面整批重建，该多的多、该少的少。
+        var hadData = _smapiPrecheckStatus is not null;
+        if (!hadData)
+        {
+            _smapiPrecheck = null;
+            _smapiPrecheckUrl = null;
+            _smapiPrecheckStatus = null;
+            _smapiPrecheckSummary = null;
+            _smapiPrecheckMainVer = null;
+        }
         // 「替代版是哪一页 / 那页当前什么版本」不在这一次请求里，要随后另发两次查询。
         // 所以这次结果上屏时把证据标记重新按下 —— 否则每次刷新都会看到徽标闪一下又消失
         // （实测 2026-10-01：正在检查更新…时「维护存疑 · 1」，查完变 0）。
         // 这两本字典本身**不清空**：查到过的身份证据留着用，别让一次网络抖动把它冲掉。
-        _altEvidencePending = true;
+        // 有快照的那一轮按 false：上一轮已经把这些证据解析完了，再压着不报等于把徽标藏起来。
+        _altEvidencePending = !hadData;
         if (targets.Count == 0) return;
         var apiVersion = ApiVersionForPrecheck();
         if (apiVersion is null)
@@ -9428,6 +9622,8 @@
                 m => SmapiPrecheckCache.TryGetValue(keyOf(m), out var h) ? h.MainVer : null);
             // 值语义：非空字符串 = 快道给出的最新版本；空字符串 = 快道确认已是最新；
             // null = 快道没覆盖（无 UpdateKey / 不在索引）→ 精查兜底。
+            // 这一轮的判定落盘：下次冷启动首屏就有徽标，不必等这十几发请求回来。
+            PersistCompatSnapshot(targets);
         }
         catch (Exception ex)
         {

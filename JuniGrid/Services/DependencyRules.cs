@@ -4,10 +4,12 @@ namespace JuniGrid.Services;
 /// <para>抽出来的理由：这两条原先写在 Mods 页的 Razor 组件里，测试舱碰不到。可选依赖的版本判定
 /// 就是这样漏了很久没人发现 —— 实机 2026-10-29，Iconic Framework 与 Self Checkout 的 GMCM 都标着
 /// <c>IsRequired: false</c>，装着 1.12.0、要求 1.14.1，SMAPI 把这两条整条跳过，而界面报「缺依赖 0」。</para></summary>
-/// <summary>一条「会让依赖方被 SMAPI 跳过」的依赖问题。四档的区别只在<b>出路</b>：
-/// <see cref="Missing"/> 去装、<see cref="Disabled"/> 去开、<see cref="Stale"/> 去换版本、
-/// <see cref="NotLoaded"/> 只能去换版本或修好它本身（它装着、也启用着，就是没起来）。</summary>
-internal enum DepBlockKind { Missing, Disabled, Stale, NotLoaded }
+/// <summary>一条「会让依赖方被 SMAPI 跳过」的依赖问题。三档的区别只在<b>出路</b>：
+/// <see cref="Missing"/> 去装、<see cref="Disabled"/> 去开、<see cref="Stale"/> 去换版本。
+/// <para>2026-12-03：原来的第四档 <c>NotLoaded</c>（「装着、启用着，上次启动却没加载起来」）
+/// 已撤 —— 它靠 SMAPI 日志快照判定，用户把依赖装好之后那份判决还挂着，界面就一直把行钉在
+/// "无法加载"里。真正加载不了的（游戏版本过新 / 上游停更）改由上游兼容性清单在「维护存疑」里说。</para></summary>
+internal enum DepBlockKind { Missing, Disabled, Stale }
 
 /// <summary>依赖问题的一行：哪个 UID、哪一档。</summary>
 internal readonly record struct DepBlock(string Uid, DepBlockKind Kind);
@@ -21,14 +23,10 @@ internal static class DependencyRules
     /// SMAPI 因此跳过 25 个依赖方，而面板「缺依赖」只剩 1 条：其余 24 条的依赖在磁盘上<b>确实装着</b>，
     /// 只是关了 —— 在 SMAPI 眼里「关掉的 mod」和「没装的 mod」是同一件事。</para>
     /// <para>可选依赖（IsRequired=false）沿用同一套：没装或缺省不算问题（作者允许），
-    /// 装着却低于 MinimumVersion 才算（SMAPI 照样跳过依赖方）。</para>
-    /// <para>第四档 <see cref="DepBlockKind.NotLoaded"/> 要外面喂 <paramref name="notLoadedUids"/>：
-    /// 「装着、启用着、上次启动却没加载起来」这件事只有 SMAPI 日志知道（AeroCore 不兼容、
-    /// AntiSocial NPCs 缺 DLL），manifest 一个字都没提。不传就是三档老口径。</para></summary>
+    /// 装着却低于 MinimumVersion 才算（SMAPI 照样跳过依赖方）。</para></summary>
     public static List<DepBlock> BlockingDeps(ModEntry m,
         IReadOnlyDictionary<string, string> installedVersions,
-        IReadOnlySet<string> disabledUids,
-        IReadOnlySet<string>? notLoadedUids = null)
+        IReadOnlySet<string> disabledUids)
     {
         var list = new List<DepBlock>();
         if (m.Dependencies.Count == 0 && m.OptionalDependencies.Count == 0 && m.ContentPackIds.Count == 0)
@@ -59,10 +57,6 @@ internal static class DependencyRules
                 list.Add(new DepBlock(dep, DepBlockKind.Disabled));
                 return;
             }
-            // 装着、启用、版本也够，但上次启动它自己没加载起来 —— 依赖链上游断了。
-            // 可选依赖不在此列：SMAPI 不会因为可选依赖没起来而跳过依赖方。
-            if (!optional && notLoadedUids is not null && notLoadedUids.Contains(dep))
-                list.Add(new DepBlock(dep, DepBlockKind.NotLoaded));
         }
 
         foreach (var d in m.Dependencies.Concat(m.ContentPackIds)) Add(d, optional: false);
@@ -112,6 +106,41 @@ internal static class DependencyRules
         foreach (var d in m.Dependencies.Concat(m.ContentPackIds)) Add(d, optional: false);
         foreach (var d in m.OptionalDependencies) Add(d, optional: true);
         return list;
+    }
+
+    /// <summary>「本机这一份被别人要求到更高版本」的账：providerUid → （要的版本们、要它的 mod 们）。
+    /// <para>行内红字原先只长在<b>依赖方</b>那一行；被依赖的那一行（StardewUI 0.6.1）什么都不说，
+    /// 用户翻到它只看见「刚下载」，看不出该换的正是它（实机 2026-12-03 08:25 截图，原话
+    /// 「这个不应该显示缺依赖/依赖版本过旧吗」）。</para>
+    /// <para>只用于显示，<b>不进</b>缺依赖计数与「依赖问题」筛选：那两处的口径是「有问题的 mod 数」，
+    /// 把提供方也数进去等于一个依赖算两次。</para>
+    /// <para>去重口径：同一个 provider 被几个父包各要一版时，版本按<b>第一次出现的顺序</b>留全
+    /// （界面要照原样写「需要 ≥A、≥B」）；父包名重复出现只留一条。</para></summary>
+    /// <param name="rows">父包一行一条：<c>Mod</c> 用来读它要求的最低版本表，<c>NeederName</c> 是给人看的名字，
+    /// <c>StaleUids</c> 是它「装了但不够新」的那批依赖（<see cref="StaleDepUids"/> 的结果）。</param>
+    public static Dictionary<string, (List<string> Needs, List<ModEntry> Needers)> StaleProviderIndex(
+        IEnumerable<(ModEntry Mod, IReadOnlyList<string> StaleUids)> rows)
+    {
+        var map = new Dictionary<string, (List<string> Needs, List<ModEntry> Needers)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in rows)
+            foreach (var rawUid in r.StaleUids)
+            {
+                var dep = rawUid?.Trim();
+                if (string.IsNullOrWhiteSpace(dep)) continue;
+                if (!map.TryGetValue(dep, out var e))
+                    map[dep] = e = (new List<string>(), new List<ModEntry>());
+                // 版本表不一定按同一套大小写建键（manifest 里写的是作者怎么写就是什么）
+                var need = r.Mod.DependencyMinVersions
+                    .FirstOrDefault(kv => kv.Key.Trim().Equals(dep, StringComparison.OrdinalIgnoreCase)).Value?.Trim();
+                if (!string.IsNullOrWhiteSpace(need)
+                    && !e.Needs.Contains(need, StringComparer.OrdinalIgnoreCase))
+                    e.Needs.Add(need);
+                // 存<b>条目</b>而不是名字：备注名（ModRemarks）是异步/后来加载的，名字一旦
+                // 被记进缓存就再也不会变 —— 实测第一次渲染拿到的是 manifest 的
+                // 「Perfection Handbook」，行标题却已经叫「完美手册」，同一个人两个名字。
+                if (r.Mod is not null && !e.Needers.Contains(r.Mod)) e.Needers.Add(r.Mod);
+            }
+        return map;
     }
 
     /// <summary>manifest 要求的 SMAPI 版本高于本机 → 返回要求的那个串，否则 null。

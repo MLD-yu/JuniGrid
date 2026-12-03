@@ -183,6 +183,7 @@ public sealed class TranslationService
         if (StackFrameRegex.IsMatch(s)) return false;              // 堆栈帧 "   at StardewValley..."（用原文判定，Trim 会吃掉缩进）
         var t = s.Trim();
         if (t.Length < 3) return false;
+        if (IsProtectedTerm(t)) return false;                      // 品牌名：引擎会当拼写错误「纠正」掉
         if (WinPathRegex.IsMatch(t)) return false;                 // 纯 Windows 路径
         if (UrlOnlyRegex.IsMatch(t)) return false;                 // 纯 URL
         if (DottedIdentifierRegex.IsMatch(t)) return false;        // 点连接标识符：UniqueID / 文件名
@@ -201,6 +202,21 @@ public sealed class TranslationService
     private static readonly Regex StackFrameRegex = new(@"^\s{2,}at\s+\S", RegexOptions.Compiled);
     private static readonly Regex WinPathRegex = new(@"^[A-Za-z]:\\[\w\\ .:()\-&']+$", RegexOptions.Compiled);
     private static readonly Regex UrlOnlyRegex = new(@"^https?://\S+$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>绝不送翻的专有词（品牌名 / 产品名）。</summary>
+    /// <para>2026-12-02 用户截图：标题栏的 <c>JuniGrid</c> 显示成了 <b>JuneGrid</b>。
+    /// 查到的链路是 —— 自动翻译的观察器把标题栏那个文本节点当成英文单词送进了谷歌，
+    /// 引擎把 <c>JuniGrid</c> 判成 Juni 的拼写错误、"纠正"为 <c>JuneGrid</c> 返回，
+    /// 观察器再把译文写回 DOM（缓存里躺着 <c>SHA1("JuniGrid") → "JuneGrid"</c>）。
+    /// 品牌名不是需要翻译的文本，任何情况下都该原样保留。</para>
+    private static readonly HashSet<string> ProtectedTerms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "JuniGrid", "JuniGrid — Your Junimo helper",
+    };
+
+    /// <summary>这段文本是不是受保护的专有词（整串等于品牌名才拦；句子里出现不受影响）。</summary>
+    public static bool IsProtectedTerm(string? s)
+        => !string.IsNullOrWhiteSpace(s) && ProtectedTerms.Contains(s.Trim());
     /// <summary>点连接的标识符（<c>spacechase0.GenericModConfigMenu</c>、<c>junigrid.config.json</c>）。
     /// 不许送翻：引擎会把英文句点当标点本地化成「。」，UID 被改成
     /// <c>spacechase0。GenericModConfigMenu</c>，玩家复制去别处就对不上了（实机 2026-10-29）。
@@ -582,8 +598,28 @@ public sealed class TranslationService
                     _cache[prop.Name] = new CacheEntry(z.GetString() ?? "", t.GetInt64());
                 }
             }
+            PurgePoisonedEntries();
         }
         catch { }
+    }
+
+    /// <summary>2026-12-02：清掉「被翻译引擎纠正过」的坏条目。
+    /// <para>历史版本把标题栏的品牌名当英文单词送去翻译，引擎回了 <c>JuneGrid</c> 并落进了缓存。
+    /// 光靠 <see cref="NeedsTranslation"/> 拦新请求不够 —— 老用户磁盘上那条会一直命中，
+    /// 读出来照样把品牌名改掉。这里在加载时按已知受保护词的哈希 + 已知的错译值清一遍，
+    /// 清完立刻落盘（否则下次启动又读回来）。</para></summary>
+    private void PurgePoisonedEntries()
+    {
+        var removed = 0;
+        foreach (var term in ProtectedTerms)
+            if (_cache.TryRemove(Hash(term), out _)) removed++;
+        // 值本身就是错译的（换了大小写 / 前后空格，照样是坏条目）
+        foreach (var kv in _cache)
+            if (kv.Value.Value.Trim().Equals("JuneGrid", StringComparison.OrdinalIgnoreCase)
+                && _cache.TryRemove(kv.Key, out _)) removed++;
+        if (removed == 0) return;
+        AppLog.Info("Translation", $"[翻译缓存] 清掉 {removed} 条被引擎改坏的品牌名条目（JuniGrid → JuneGrid）");
+        SaveNow();
     }
 
     private static readonly JsonSerializerOptions SaveJsonOpts = new()

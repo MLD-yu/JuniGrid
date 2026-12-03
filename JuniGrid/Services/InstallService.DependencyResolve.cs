@@ -53,6 +53,85 @@ public sealed partial class InstallService
     }
 
 
+    /// <summary>「父包页面前置里<b>剩下的那一行</b>就是它」—— 当 UID 与页面名毫无字面关系时的最后一条权威通道。
+    /// <para>为什么需要：N 网 Requirement 只存<b>展示名</b>，manifest 只写 <b>UniqueID</b>，两者之间
+    /// 没有公开映射。<c>DH.Kiyuga.Main</c> 对应页面「Downhill Project - Expanded Map for Custom NPCs」
+    /// （作者 Kiyugamods，DH = Downhill 组前缀）—— 名字段 "Kiyuga" 与 "Main" 在页面名里一个字都没有，
+    /// 作者段 "DH" 也对不上上传者，于是 ①②③ 三条通道全灭，界面只能印「未找到对应 mod」，
+    /// 而页面上明明就写着要它（实机 2026-12-02，The Daycare and the Abbey）。</para>
+    /// <para>判据是<b>减法</b>，且只在减法干净时敢用：父包那几张 Requirements 表必须全部答上
+    /// （任何一张没取到 = 并集残缺，直接放弃），先扣掉<b>本机已装</b>的页、扣掉加载器
+    /// （SMAPI 那些不是 mod，永远不会出现在 Mods 文件夹里），再扣掉被同批其它缺失依赖按名字
+    /// 认领掉的行 —— <b>只剩一行</b>才认。剩下两行以上一律不猜（宁可继续说"未找到"）。</para>
+    /// <para>代价说清楚：减法错了会下错包，但下载后的 manifest UniqueID 校验照样拦得住，
+    /// 只会白跑一趟而不是把错的东西装进 Mods。所以这一条可以存在，但不许悄悄用 ——
+    /// 命中时写一行 Info 日志，注明"按剩余法"。</para></summary>
+    public async Task<DependencyDisplayInfo?> ResolveByParentRemainderAsync(
+        string uid, IReadOnlyList<int>? parentModIds,
+        IReadOnlyCollection<int>? installedNexusIds = null,
+        IReadOnlyCollection<string>? siblingUids = null)
+    {
+        if (parentModIds is null || !parentModIds.Any(p => p > 0)) return null;
+        var parents = parentModIds.Where(p => p > 0).Distinct().ToList();
+        var union = new List<NexusRequirementEx>();
+        var seen = new HashSet<int>();
+        foreach (var pid in parents)
+        {
+            var rows = await ParentRequirementsAsync(pid);
+            if (rows is null) return null;   // 有一段没答上：并集残缺，做减法会算错
+            foreach (var r in rows)
+                if (r.ModId > 0 && seen.Add(r.ModId)) union.Add(r);
+        }
+        if (union.Count == 0) return null;
+
+        var sibs = (siblingUids ?? Array.Empty<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s)
+                        && !string.Equals(s, uid, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var row = PickRemainderRow(union, parents, installedNexusIds ?? Array.Empty<int>(), sibs);
+        if (row is null) return null;
+        var info = new DependencyDisplayInfo(uid, row.ModName, row.ModId,
+            string.IsNullOrWhiteSpace(row.PictureUrl) ? null : row.PictureUrl);
+        var cfg = _cfg.Current;
+        DisplayCache[uid] = info;
+        SaveDisplay(cfg, uid, info, DependencySourceRemainder, "");
+        AppLog.Info("Install", $"[依赖解析] {uid} 与页面名无字面对应 → 父包 "
+            + $"{string.Join("/", parents)} 的前置表做减法后只剩"
+            + $" {row.ModId}「{row.ModName}」，按剩余法认它（下载后仍按 UniqueID 校验）");
+        return info;
+    }
+
+    /// <summary>剩余法的<b>全部判断</b>都在这里（纯函数，夹具可测）：从父包前置表的并集里
+    /// 扣掉父包自己、场外需求、本机已装的页、加载器，再扣掉同批其它缺失依赖按名字认领掉的行，
+    /// <b>只剩一行</b>才返回它；否则 null（不猜）。
+    /// <para>扣"同批其它依赖"这一步不能省：一个父包常常同时缺两个前缀，各自的名字都还能在表里
+    /// 逐字对上，先让它们认领，剩下的才是这条字面认不出的。</para></summary>
+    internal static NexusRequirementEx? PickRemainderRow(
+        IReadOnlyList<NexusRequirementEx> rows, IReadOnlyCollection<int> parentIds,
+        IReadOnlyCollection<int> installedNexusIds, IReadOnlyCollection<string>? siblingUids)
+    {
+        if (rows is null || rows.Count == 0) return null;
+        var parents = new HashSet<int>(parentIds ?? Array.Empty<int>());
+        var installed = new HashSet<int>(installedNexusIds ?? Array.Empty<int>());
+        var rest = rows.Where(r => r.ModId > 0 && !r.External
+                                   && !parents.Contains(r.ModId)
+                                   && !installed.Contains(r.ModId)
+                                   && !IsLoaderRequirement(r)).ToList();
+        if (rest.Count == 0) return null;
+        foreach (var sib in (siblingUids ?? Array.Empty<string>())
+                     .Where(s => !string.IsNullOrWhiteSpace(s)))
+            if (MatchRequirement(sib, rest) is { } claimed)
+                rest.RemoveAll(r => r.ModId == claimed.ModId);
+        return rest.Count == 1 ? rest[0] : null;
+    }
+
+    /// <summary>加载器那一行不是 mod：SMAPI 装在游戏根目录，永远不在 Mods 里，
+    /// 把它算进"还没装的依赖"会让减法永远剩两行、这条通道等于失效。</summary>
+    private static bool IsLoaderRequirement(NexusRequirementEx r)
+        => r.ModId == 2400
+           || (r.ModName ?? "").Contains("SMAPI", StringComparison.OrdinalIgnoreCase)
+           || (r.ModName ?? "").Contains("Stardew Modding API", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>为「装了仍不满足」的依赖找出真正有那一版的那一页。
     /// 逐个候选查文件版本表，<see cref="PageProvidesAnyVersion"/> 命中即返回；
     /// 一个都不命中返回 <c>null</c> —— 调用方必须就此罢手（说"找不到来源"），
@@ -69,20 +148,34 @@ public sealed partial class InstallService
         if (needs.Count == 0) return null;
         var label = string.Join("、", needs);
         var checked_ = new List<string>();
+        // 两个口径分先后，不能只留一个：
+        //  ①「全满足」—— 同一依赖被几个父包各要一版时，只有能一次满足<b>全部</b>要求的那一页才该选。
+        //    实机 2026-12-03 09:32：完美手册要 0.6.4-unofficial-mushymato.0、另一个父包只要 0.6.0，
+        //    按"任一命中"原作者页 28870（有 0.6.0）先胜出，装成 0.6.1，红字仍在、白扣一次下载。
+        //  ②「任一命中」—— 兜底：真没有一页能全满足时（各要求分散在不同的页），退回原口径，
+        //    否则这条依赖会从"能装个旧版再换"变成"完全装不上"。
+        int? partial = null;
         foreach (var id in candidateModIds.Where(x => x > 0).Distinct())
         {
             var rows = await _nexus.GetModFileVersionsAsync(id);
             if (rows is null) { checked_.Add(id + "=查询失败"); continue; }
-            if (PageProvidesAnyVersion(rows, needs))
+            if (PageSatisfiesAllVersions(rows, needs))
             {
-                AppLog.Info("Install", $"[依赖溯源] {uid} 要求 {label} → 命中页面 {id}"
+                AppLog.Info("Install", $"[依赖溯源] {uid} 要求 {label} → 命中页面 {id}（满足全部）"
                     + $"（此前查过：{(checked_.Count > 0 ? string.Join(" ", checked_) : "无")}）");
                 return id;
             }
+            if (partial is null && PageProvidesAnyVersion(rows, needs)) partial = id;
             checked_.Add(id + "=" + (rows.Count > 0
                 ? "最高 " + rows.Select(r => r.Version)
                     .Aggregate((a, b) => VersionUtil.IsNewer(b, a) ? b : a)
                 : "无文件"));
+        }
+        if (partial is int part)
+        {
+            AppLog.Info("Install", $"[依赖溯源] {uid} 要求 {label} → 命中页面 {part}（只满足其中一部分）"
+                + $"（此前查过：{string.Join(" ", checked_)}）");
+            return part;
         }
         AppLog.Warn("Install", $"[依赖溯源] {uid} 要求 {label}：{checked_.Count} 个候选页都没有这一版，"
             + $"不再指向任何页面（查过的页：{string.Join(" ", checked_)}）"
@@ -112,7 +205,9 @@ public sealed partial class InstallService
         if (parentModIds is not null) pool.AddRange(parentModIds);
         if (cfg.DependencyDisplays.TryGetValue(uid, out var dd) && dd.ModId > 0) pool.Add(dd.ModId);
         if (cfg.DependencyNexusIds.TryGetValue(uid, out var kn) && kn > 0) pool.Add(kn);
-        var search = await SearchDependencyCandidatesAsync(uid);
+        // 整池放行（keepUnidentified）：这条链只认「文件版本表里逐字含有要求串」，
+        // 不能过作者/名字双闸 —— 接手版的上传者必然不是原作者（43861 by mushymato）。
+        var search = await SearchDependencyCandidatesAsync(uid, keepUnidentified: true);
         foreach (var c in search.Hits)
             if (c.Id > 0) pool.Add(c.Id);
 
@@ -210,6 +305,9 @@ public sealed partial class InstallService
 
     private const string DependencySourceRequirements = "requirements";
     private const string DependencySourceDescription = "description";
+    /// <summary>父包前置表做减法剩下的那一行。来源仍是作者自己填的表，所以读取处按权威源免检；
+    /// 但它是<b>推</b>出来的（不是逐字对上），写入时另记一个来源值，日志/配置里能分辨。</summary>
+    private const string DependencySourceRemainder = "requirements-remainder";
 
     /// <summary>取父包说明里的 N 网链接，逐条查那一页自己的名字与上传者，交给
     /// <see cref="PickDescriptionLink"/> 定唯一赢家；Info 为 null = 这条链给不出答案，调用方继续降级。
@@ -315,7 +413,11 @@ public sealed partial class InstallService
     /// 按下载数排序）。候选只是"疑似"，真正放行靠下载后校验 manifest UniqueID。
     /// <para><c>Answered</c> = 至少有一发搜索真的回了结果（0 条也算回）：全都没发出去时
     /// 返回 false，调用方不能据此说"搜过了、没有"。</para></summary>
-    private async Task<(List<NexusModListEntry> Hits, bool Answered)> SearchDependencyCandidatesAsync(string uid)
+    /// <param name="keepUnidentified">
+    /// 版本证据链专用：整池放行，不过「作者段＋名字段」双闸。见 <see cref="ShapeSearchHits"/>。
+    /// </param>
+    private async Task<(List<NexusModListEntry> Hits, bool Answered)> SearchDependencyCandidatesAsync(
+        string uid, bool keepUnidentified = false)
     {
         var list = new List<NexusModListEntry>();
         var seen = new HashSet<int>();
@@ -364,16 +466,34 @@ public sealed partial class InstallService
             }
         // 作者段能对上的候选排前面：下载数高≠就是它（搜 "Miku" 下载第一是别人的皮肤包）
         var ranked = RankByAuthor(uid, list);
-        // 下载有代价（配额 + 用户的 N 网流量），所以先过一遍「作者段＋名字段」双闸再下载。
-        // 兜底搜索词就是作者段时，它会把该作者名下的<b>全部</b> mod 灌进候选池，池里每行亲和度
-        // 都是满分，排序只能退回下载数 —— 实机 2026-11-15：aedenthorn.CustomWallsAndFloors
-        // 连下三个（Free Love / Multiple Spouses / Extra Map Layers），三个都因 UID 不符被拒，
-        // 用户看着"1 个失败"却白扣了四次下载。
+        return (ShapeSearchHits(uid, ranked, keepUnidentified), answered);
+    }
+
+    /// <summary>搜索池 → 这一次要交给调用方的候选。两条口径，别混：
+    /// <list type="bullet">
+    /// <item><b>安装/展示</b>（<paramref name="keepUnidentified"/> = false）：先过「作者段＋名字段」双闸，
+    /// 一个都过不了才盲试最热一条 —— 选错就等于替用户下错包、白扣一次配额。</item>
+    /// <item><b>版本证据</b>（true）：<b>整池放行</b>。这一链下游的判据是「文件版本表里逐字含有要求串」
+    /// （<see cref="PageProvidesVersion"/>），比名字/作者相似强得多，双闸在这里只会误杀：</item>
+    /// </list>
+    /// <para>误杀是实机 2026-12-03 抓到的：完美手册要 <c>focustense.StardewUI</c> ≥
+    /// <c>0.6.4-unofficial-mushymato.0</c>，唯一有这一版的是 43861「StardewUI Continued」，
+    /// 而它上传者是 <c>mushymato</c> —— 作者闸 0 分；<c>SuccessorPageHoldsName</c> 也救不了它
+    /// （名字段 "StardewUI" 只有 9 个字符，被"连写≥10"那条挡在门外）。于是候选池里只剩
+    /// 28870/27489/45150/55971，四个页面都到不了 0.6.4，一键装依赖只能报"该版本可能只在站外发布"，
+    /// 用户看着红字永远消不掉。<b>接手版的上传者天生不可能是原作者</b>，所以这条链不能靠作者闸。</para>
+    /// <para>风险与兜底：整池会放进同名其它语言页（43155「StardewUI (PTBR)」的版本串也是
+    /// <c>0.6.4-unofficial-mushymato.0</c>）。靠 <see cref="RankByAuthor"/> 的稳定排序压住 ——
+    /// 下载数 32 万 vs 500，正主和接手版永远排在译本前面；命中即返回，不会再往后查。</para></summary>
+    internal static List<NexusModListEntry> ShapeSearchHits(
+        string uid, IReadOnlyList<NexusModListEntry> ranked, bool keepUnidentified)
+    {
+        if (keepUnidentified) return ranked.Take(12).ToList();   // 与收集上限同一个数
         var identified = ranked.Where(h => SearchHitIdentifies(uid, h.Name, h.Uploader)).ToList();
-        if (identified.Count > 0) return (identified, answered);
+        if (identified.Count > 0) return identified;
         // 一个都过不了闸时才盲试最热的一条：页面名与 UID 名字段对不上的<b>真</b>依赖
         //（Nom0ri.RomRas ↔「Romanceable Rasmodia - Female Wizard」）只能靠下载后的 UID 校验认。
-        return (ranked.Take(1).ToList(), answered);
+        return ranked.Take(1).ToList();
     }
 
     /// <summary>premiumBlocked 快速通道专用：只找一个候选 id 生成手动链接

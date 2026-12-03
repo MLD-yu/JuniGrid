@@ -17,6 +17,7 @@ public sealed partial class ModService
     public string? InstallNew(string gamePath, string zipPath, out string? modName, int? nexusModId = null,
         string? requireUniqueId = null, string? portraiturePackName = null, ConfigService? cfg = null,
         List<string>? installNotes = null, IReadOnlyList<NexusRequirement>? packRequirements = null,
+        string? portraitureDescription = null,
         Action<string>? progress = null, CancellationToken ct = default)
     {
         modName = null;
@@ -84,6 +85,19 @@ public sealed partial class ModService
                     }
                     TryDelete(temp);
                     return oerr;
+                }
+                // 肖像包通道（用户 2026-11-25 定的 A/B/C 三判据，任一成立才接管）：
+                //  A 页面 Requirements 表登记了 Portraiture/PortraiturePlus；
+                //  B 正文亲口点名 Portraiture（实机 55967 要求表是空的，全靠这条）；
+                //  C 框架已装 + 整包纯 PNG 且图片词干 ≥60% 撞中原版立绘角色名。
+                // 三条都还压着「整包无 manifest + 纯图片」的形状闸 —— 界面包/CP 包/汉化包
+                // 既没自述、词干也对不上，不会重演「按文件名误转立绘」的事故。
+                if (cfg is not null && ovPlans is null
+                    && PortraitureIntent(gamePath, temp!, packRequirements, portraitureDescription))
+                {
+                    var perr = InstallPortraiturePack(gamePath, temp!, loosePackName, nexusModId, out modName, installNotes);
+                    TryDelete(temp);
+                    return perr;
                 }
                 // v1.6.9：「纯净版覆盖」—— 满足下面任一条形状，就直接落游戏本体 Content：
                 //  ① 包里的位图全都有同名 XNB 兄弟（含"整包只有 XNB"那种前 SMAPI 时代的包）：
@@ -263,6 +277,10 @@ public sealed partial class ModService
 
             // v1.1.1：同名旧目录（启用/禁用两份）不再直接删除 —— 先移入回收站，安装失败回滚
             var dest = Path.Combine(gamePath, "Mods", folderName);
+            var destDisabled = Path.Combine(gamePath, "Mods", "." + folderName);
+            // 2026-11-25：这一包是「新装进来的」还是「换掉已装的同名目录」—— 只有前者要在列表里置顶。
+            // 覆盖安装（更新）屏幕上已经有版本号变化，把整段搬到最上面反而像分类被人动过。
+            var freshInstall = !Directory.Exists(dest) && !Directory.Exists(destDisabled);
             string? stagedDest = null, stagedDisabled = null;
             if (Directory.Exists(dest))
             {
@@ -272,7 +290,6 @@ public sealed partial class ModService
             }
             // v0.71.9：同名【禁用】目录（.folderName）也要清掉 —— 旧逻辑只查不带点的 dest，
             // 禁用 mod（Mods/.X）+ 新下载（Mods/X）会同时存在，扫描出来就是同一个 mod 两行。
-            var destDisabled = Path.Combine(gamePath, "Mods", "." + folderName);
             if (Directory.Exists(destDisabled))
             {
                 try { stagedDisabled = StageExistingToTrash(gamePath, destDisabled); }
@@ -342,6 +359,10 @@ public sealed partial class ModService
                 throw;
             }
             Mark("落盘");
+            // 2026-11-25：新装进来的这一包记一笔 —— Mods 页会把它连同所属分类段顶到最上面。
+            // 「安装完成」那条 toast 一闪就没，用户切回列表未必看得出多了一行（尤其当它落在
+            // 某个分类段的中段时）。顶层目录名与分类登记同一口径，捆绑包整包一起顶。
+            if (freshInstall) RecentModPin.Record(folderName);
 
             TryDelete(temp);
             Mark("清临时目录");

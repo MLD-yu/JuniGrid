@@ -145,8 +145,40 @@ public partial class App : Application
         base.OnStartup(e);
     }
 
-    /// <summary>OnStartup 早于 DI，读不了 ConfigService.Current，这里只瞄一眼配置文件里的「一键安装」。
-    /// 读不到按该属性的默认值 true 处理 —— 配置文件缺失＝首启，损坏时 ConfigService 也会回落到同一默认。</summary>
+    /// <summary>OnStartup 早于 DI，读不了 ConfigService.Current，这里只瞄一眼配置文件里的「强调色」。
+    /// 读不到按默认蓝处理。浅色变体做初值（深色变体由 GetPageAccentAsync 在展开前校准）。
+    /// 值表与 base.css 的 :root[data-accent="*"] 保持一致。</summary>
+    private static string EarlyAccentHex()
+    {
+        try
+        {
+            var p = ConfigService.ConfigFilePath;
+            if (File.Exists(p))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(p));
+                if (doc.RootElement.TryGetProperty("accent", out var v)
+                    && v.ValueKind == System.Text.Json.JsonValueKind.String)
+                {
+                    return v.GetString() switch
+                    {
+                        "forest" => "#2f9e5c",
+                        "mint" => "#12a0a0",
+                        "honey" => "#e0a512",
+                        "parchment" => "#b07b45",
+                        "sky" => "#2f80d8",
+                        "rose" => "#dd4a72",
+                        "violet" => "#7c3aed",
+                        "system" => GetSystemAccentHex() ?? "#7AA2FF",
+                        _ => "#7AA2FF",
+                    };
+                }
+            }
+        }
+        catch { }
+        return "#7AA2FF";
+    }
+
+    /// <summary>读不到按该属性的默认值 true 处理 —— 配置文件缺失＝首启，损坏时 ConfigService 也会回落到同一默认。</summary>
     private static bool ReadOneClickInstallFlag()
     {
         try
@@ -162,6 +194,15 @@ public partial class App : Application
 
     /// <summary>设置页开关调用：立刻把 nxm:// 注册项指向当前实例。</summary>
     public static void ClaimNxmHandlerNow() => EnsureNxmHandlerPointsAtSelf(true);
+
+    /// <summary>2026-11-30：下载流程把用户交给系统浏览器前调用 —— 「一键安装」开着就重新把
+    /// nxm:// 处理器指向当前实例。处理器是「谁最后启动谁接管」：本应用启动之后用户再开过
+    /// 别的管理器（Vortex / NMM / XDyno），浏览器里点「Mod Manager Download」就会拉起别人，
+    /// 本任务干等到超时。指回自己，浏览器里的点击才会回流到本进程。</summary>
+    public static void ClaimNxmHandlerIfEnabled()
+    {
+        if (ReadOneClickInstallFlag()) EnsureNxmHandlerPointsAtSelf(true);
+    }
 
     // 抢注前那条命令的原值（Vortex / NMM 写下的）存在我们自己的键下：
     // nxm 那棵树是我们建的、释放时要动它，不能把要还原的东西寄存在会被动掉的地方。
@@ -530,8 +571,9 @@ public partial class App : Application
             return;
         }
 
-        // 1) 先弹透明 splash 窗口（logo 停 0.5s → 淡入 1.2s）
+        // 1) 先弹启动窗口：居中 logo 坐在主题色圆角块上，进场约 0.47s 后触发 IntroCompleted，之后原地呼吸等主窗
         var splash = new SplashWindow();
+        splash.SetAccentColor(EarlyAccentHex());   // 静止期圆的颜色（展开前还会用页面真实 --jg-accent 校准一次）
         splash.Show();
 
         // 2) 后台构造 MainWindow（屏外挂载；现身位置由 MainWindow 按所在显示器居中）
@@ -539,21 +581,33 @@ public partial class App : Application
         bool uiReady = false;
         bool introDone = false;
         bool revealed = false;
+        bool snapshotTried = false;   // 截图只尝试一次（成功失败都算）
+        bool snapshotBusy = false;    // 截图进行中：看门狗轮询别在此期间抢跑进展开分支
+        bool forced = false;          // 6s 看门狗：不等了，直接现身
 
+        // v1.3.9：揭幕 = Pokopia modal 式「主题色块展开成整个界面」，全程只有一个视觉主体，不旋转。
+        // 顺序（与旧版完全不同，别改回去）：
+        //   ① splash：居中 logo 按钮进场（≈0.47s）→ IntroCompleted → 原地呼吸等主窗；
+        //   ② 主窗创建后立即把 splash（透明分层窗口）扩成主窗矩形（AttachTo，看不出变化）；
+        //   ③ 页面 ui-ready（已在屏外解除 jg-booting）→ 等 350ms 让首帧画完 → CapturePreview
+        //      给真实视口截一张图交给 splash；
+        //   ④ splash.PlayExpand：logo 150ms 淡出，主题色块从 104px 长到整窗（圆角 52→16），
+        //      截图从 76px 同步长大并淡入（内缩的 14px 边框收敛到 0）；0.56s 完成 →
+        //      RevealMain：真正的主窗现身、splash 立即关闭。
+        //      截图与真窗像素一致，切换不可见；卡片之外始终是桌面（透明），没有空窗口。
+        // 为什么在 WPF 层做：主窗是 WebView2 子 HWND（DirectComposition 直写屏幕），做不了
+        // 透明，所以「卡片之外是桌面」只能在透明的 splash 窗口里实现；展开的是界面截图。
+        // 兑底：截图失败（WebView 未就绪 / 屏外不出帧）→ 无动画直接揭幕；6s 看门狗强制现身。
         void RevealMain()
         {
             if (revealed) return;
             revealed = true;
-            LogInfo("RevealMain: 显示主窗口");
+            LogInfo("RevealMain: 显示主窗口（揭幕 = 从 logo 展开）");
             // v1.1.5：启动默认【窗口化】—— 现身即窗口化居中，不再强制最大化。
-            // 旧逻辑（v1.1.2/v1.1.7）启动即最大化 + 三次复查补投，会把 OnSourceInitialized
-            // 里按显示器比例算好的响应式窗口尺寸（77.1%×72.7%）整个覆盖掉；
             // 最大化交给用户自己点标题栏按钮。
             // v1.1.8：居中交给 MainWindow.RevealAtStartupPosition —— 它用与
             // OnSourceInitialized 尺寸计算同一块显示器、同一套 DPI 换算得出的坐标现身，
-            // 尺寸与位置永远同屏匹配（SystemParameters.WorkArea 只描述主屏，而窗口
-            // 屏外挂载就近落在哪块屏并不确定，两屏不一致时会出现"按 A 屏算尺寸、
-            // 摆到 B 屏居中"的错位）。
+            // 尺寸与位置永远同屏匹配。
             var m = main!;
             m.RevealAtStartupPosition();
             // v1.2.11：ShowActivated=false 只是「屏外挂载时别抢焦点」的手段，现身之后
@@ -561,8 +615,8 @@ public partial class App : Application
             m.ShowActivated = true;
             // 不能再用裸 Activate()：见 ForceForeground 的注释（前台锁）。
             ForceForeground(m);
-            // 兜底一次：splash 销毁时系统自己还会挑一次前台窗口，偶尔把我们刚拿到的顶掉。
-            // 用 ApplicationIdle 让这一轮排在本帧的布局/渲染之后 —— 那时"顶掉"已经发生过。
+            // 兜底一次：系统偶尔会把刚拿到的前台顶掉。用 ApplicationIdle 让这一轮
+            // 排在本帧的布局/渲染之后 —— 那时"顶掉"已经发生过。
             m.Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (m.IsActive) return;
@@ -571,33 +625,91 @@ public partial class App : Application
                 LogInfo("RevealMain: 前台被顶掉，补一次置前");
                 ForceForeground(m);
             }), DispatcherPriority.ApplicationIdle);
+
+            // 展开完成后 splash 自己关闭（CloseNow，由 PlayExpand 的调用方安排）：
+            // 下方就是像素一致的真界面，不需要淡出。
         }
 
-        void TryReveal()
+        /// <summary>
+        /// 现身 + 交接：先显示真窗，再让 splash 多留一会儿才关。
+        /// <para>为什么不能立刻关：主窗是挂在屏外 (-32000) 创建的，现身那一刻才挪进屏内，
+        /// WebView2 要重新合成一帧；在那之前窗口只画自己的底色（#F3F6FB 近白），
+        /// 于是「启动成功后界面闪一下」。splash 此刻和真窗像素一致、且是最上层，
+        /// 多盖 140ms 就把这一帧藏掉了（用户看不到任何延迟）。</para>
+        /// <para>v1.3.15：交接前不再有任何「内容缓入」—— 截图里就是完整界面，真窗第一帧
+        /// 与截图逐像素一致，所以撤掉 splash 就是终态，不会先空几百毫秒再淡出来。</para>
+        /// </summary>
+        void RevealAndHandoff()
         {
-            LogInfo($"TryReveal: introDone={introDone} uiReady={uiReady} mainNull={main is null}");
-            if (!(introDone && uiReady) || main is null) return;
+            RevealMain();
+            // v1.3.14：回到 140ms —— 唯一的用途是盖住 WebView2 挪进屏内后重新合成的那一帧
+            //（那帧只有 #F3F6FB 底色，露出来就是「闪一下白」）。这一段不是动画，别再动它。
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                splash.CloseNow();
+                // 仅作为「揭幕完成」的信号保留（网页侧现在是空实现）。以前这里要开播
+                // 内容缓入，那正是「启动成功还空白好几帧」的来源，v1.3.15 已取消。
+                try { main?.PlayShellEnter(); } catch (Exception ex) { LogInfo("PlayShellEnter 失败: " + ex.Message); }
+            };
+            t.Start();
+        }
 
-            // 分段转场：先淡出整个 Splash（含文字）。MainWindow 要等 Splash
-            // 完全关闭后再 SW_SHOW 现身 —— 避免“动画没演完、界面就从背后顶出来”。
-            if (!revealed && splash.Visibility == System.Windows.Visibility.Visible)
+        async void TryReveal()
+        {
+            LogInfo($"TryReveal: introDone={introDone} uiReady={uiReady} snapshot={snapshotTried} forced={forced} revealed={revealed}");
+            if (revealed || main is null) return;
+            if (!forced && !(introDone && uiReady)) return;
+
+            if (forced)
             {
-                splash.Closed += (_, _) => RevealMain();
-                // v1.2.11：先把前台权交给主窗，再关 splash —— 顺序不能反。
-                // 旧实现在 Closed 里才 Activate()，那一刻 splash 的 HWND 已销毁，
-                // 系统已把前台交还给别的应用（浏览器/资源管理器），我们不再是前台进程，
-                // SetForegroundWindow 被前台锁静默拒绝：窗口出来了却压在别人后面，
-                // 键盘焦点也还在原来那个应用上（只有任务栏闪一下）。
-                // 此刻前台是本进程的 splash，同进程内部转让前台是允许的；
-                // 主窗还挂在屏外(-32000)也没关系 ——「成为前台」与「可见」是两件事，
-                // 等 Closed 里挪回正中时它天然就在 Z 序最前、并且是活动窗口。
-                ClaimForeground(main);
-                splash.FadeOutAndClose();
+                // 看门狗：不管动画了，主窗立刻现身，splash 稍后关掉
+                RevealAndHandoff();
+                return;
             }
-            else
+
+            if (!snapshotTried)
             {
-                RevealMain();
+                snapshotTried = true;
+                snapshotBusy = true;
+                // 页面解除 jg-booting 后给它 350ms 把首帧画完（骨架、字体、封面都在这一帧里）
+                await Task.Delay(350);
+                try
+                {
+                    var png = await main.CaptureUiSnapshotAsync();
+                    if (png is not null)
+                    {
+                        var bmp = new System.Windows.Media.Imaging.BitmapImage();
+                        using (var ms = new MemoryStream(png))
+                        {
+                            bmp.BeginInit();
+                            bmp.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                            bmp.StreamSource = ms;
+                            bmp.EndInit();
+                        }
+                        splash.SetSnapshot(bmp);
+                        // 用页面解析出的真实强调色校准背景圆/边框（含深色变体与 system 模式；
+                        // 与 EarlyAccentHex 的浅色初值不一致时，展开正在起步，换色被运动掩住）
+                        try
+                        {
+                            var pageAccent = await main.GetPageAccentAsync();
+                            if (pageAccent is not null) splash.SetAccentColor(pageAccent);
+                        }
+                        catch { }
+                        LogInfo($"TryReveal: 截图就绪 {bmp.PixelWidth}x{bmp.PixelHeight}");
+                    }
+                }
+                catch (Exception ex) { LogInfo("TryReveal: 截图失败（无动画揭幕）: " + ex.Message); }
+                snapshotBusy = false;
+                TryReveal();   // 重新进入：此时 snapshotTried=true、截图已就位
+                return;
             }
+
+            if (snapshotBusy && !forced) return;   // 截图还在进行：等它完成后的那次 TryReveal
+
+            // 正常路径：splash 播展开，完成后显示主窗、稍后关掉 splash
+            splash.PlayExpand(() => Dispatcher.Invoke(RevealAndHandoff));
         }
 
         splash.IntroCompleted += () =>
@@ -615,10 +727,15 @@ public partial class App : Application
             uiReady = true;
             Dispatcher.Invoke(TryReveal);
         };
-
-        // Dispatcher 空闲时创建主窗口 —— 让 splash 先渲染出来
-        Dispatcher.BeginInvoke(new Action(() =>
+        // 创建主窗口：延迟 90ms 再动手 —— 让 splash 的【第一帧真正上屏】。
+        // 主窗构造会占住 UI 线程半秒以上（WebView2 初始化、拖放注册），紧接着执行的话
+        // 窗口可能还没被合成出来就被卡住，恢复后 logo 一次跳到位 = 「出现时闪一下」。
+        var launchMain = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+        launchMain.Tick += (_, _) =>
         {
+            launchMain.Stop();
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
             main = new MainWindow();
             MainWindow = main;
             // v1.1.8：不再提前预算居中位置 —— 此刻窗口还是 XAML 兜底尺寸(1600×1000)，
@@ -633,10 +750,20 @@ public partial class App : Application
             main.Top = -32000;
             main.Show();
 
-            // 竞态兜底：无论前端「ui-ready」握手或 Splash.IntroCompleted 有没有按时
-            // 到位，主窗口都必须在有限时间内滑入，绝不出现"淡出后空窗、进程还活着"。
-            // 每 300ms 复查一次；主窗一旦可见就停。动画全程约 5s，兜底放宽到 6s，
-            // 保证动画真正播完（IntroCompleted）后才切页，避免抢切。
+            // v1.3.9：OnSourceInitialized 已在 Show 里算好现身矩形 —— 把透明 splash 扩成同一矩形，
+            // 展开时截图卡片正好长到主窗的位置（透明窗口扩尺寸看不出变化，logo 落在矩形中心）
+            try
+            {
+                var r = main.StartupRectDIP;
+                splash.AttachTo(r.X, r.Y, r.Width, r.Height);
+                LogInfo($"Splash.AttachTo: ({r.X:0},{r.Y:0}) {r.Width:0}x{r.Height:0}");
+            }
+            catch (Exception ex) { LogInfo("Splash.AttachTo failed: " + ex.Message); }
+
+            // 竞态兜底：无论前端「ui-ready」握手、Splash.IntroCompleted 还是截图有没有按时
+            // 到位，主窗口都必须在有限时间内现身，绝不出现"桌面只剩个 logo、进程还活着"。
+            // 每 300ms 复查一次；主窗一旦现身就停。正常路径 logo 进场 0.47s + 页面就绪 +
+            // 0.35s 稳定 + 截图 + 0.56s 展开，远早于 6s；超时则 forced=true 跳过动画直接揭幕。
             //
             // 关键：用 Stopwatch 记【真实墙钟】，不用"每次 Tick 累加 300ms"当计时器。
             // DispatcherTimer 的 Tick 要等 Dispatcher 空闲，而本兜底存在的唯一理由
@@ -649,11 +776,13 @@ public partial class App : Application
             timer.Tick += (_, _) =>
             {
                 if (revealed) { timer.Stop(); return; }
-                if (sw.ElapsedMilliseconds >= 6000) { introDone = true; uiReady = true; }
+                if (sw.ElapsedMilliseconds >= 6000) { forced = true; }
                 TryReveal();
             };
-            timer.Start();
-        }), System.Windows.Threading.DispatcherPriority.Background);
+                timer.Start();
+            }), System.Windows.Threading.DispatcherPriority.Background);
+        };
+        launchMain.Start();
     }
 
     /// <summary>由 MainLayout.OnAfterRenderAsync → JS → C# 触发。</summary>
@@ -818,18 +947,6 @@ public partial class App : Application
                 LogInfo($"ForceForeground: 焦点未抢到，前台仍是 {DescribeWindow(now)}（本窗已抬到 Z 序顶）");
         }
         catch (Exception ex) { LogInfo("ForceForeground: " + ex.Message); }
-    }
-
-    /// <summary>在「本进程仍是前台进程」的窗口期把前台交给目标窗口（启动时 splash → 主窗）。
-    /// 这个时机唯一可靠：一旦本进程失去前台，就得靠 <see cref="ForceForeground"/> 的那套绕行。</summary>
-    private static void ClaimForeground(Window w)
-    {
-        try
-        {
-            var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
-            if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
-        }
-        catch (Exception ex) { LogInfo("ClaimForeground: " + ex.Message); }
     }
 
     /// <summary>日志用：把 HWND 描述成「进程名(pid) "标题" [类名]」，失败就退回十六进制句柄。</summary>

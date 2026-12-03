@@ -132,6 +132,8 @@ public sealed partial class ModService
                 if (entry is not null)
                 {
                     results.Add(entry);
+                    if (entry.UniqueID.Equals(PortraitureFrameworkUid, StringComparison.OrdinalIgnoreCase))
+                        AddPortraiturePackEntries(modsDir, dir, results);
                     // 顶层自带 manifest 的捆绑包：Scan 只为顶层出一条目，下一层子包的 UniqueID
                     // 因此不在列表里 —— 但 SMAPI 照样加载它们，依赖它们的 mod 不能算"缺依赖"。
                     // 这里只把 UID 记进隐藏子集（不产生行、不动磁盘），实测多走一层约 70ms。
@@ -417,6 +419,9 @@ public sealed partial class ModService
             var modsDir = Path.Combine(gamePath, "Mods");
             // v1.1.5：拆分父目录与末段 —— 子包（"Top/Sub"）只改末段，独立 mod 整层改名
             var parts = folderName.Replace('\\', '/').Split('/');
+            if (parts.Length >= 3 && IsPortraitsSegment(parts[1])
+                && IsPortraitureHostDir(modsDir, parts[0]))
+                return SetPortraiturePackDisabled(gamePath, parts, disabled);
             var name = parts[^1];
             var parent = parts.Length == 1
                 ? modsDir
@@ -551,8 +556,21 @@ public sealed partial class ModService
             if (!Directory.Exists(dir))
             {
                 var alt = Path.Combine(parent, "." + parts[^1]);
-                if (!Directory.Exists(alt)) return LocService.Tr("找不到 Mod 文件夹");
-                dir = alt;
+                if (Directory.Exists(alt)) dir = alt;
+                else if (parts.Length >= 3 && IsPortraitsSegment(parts[1]))
+                {
+                    // 肖像子包：调用方握的可能是另一个库的路径（禁用态在 Portraits.disabled/ 下），
+                    // 段名换过去再认一次；带点的禁用态名同样试
+                    var twin = (string[])parts.Clone();
+                    twin[1] = TwinPortraitsSegment(twin[1]);
+                    var twinParent = Path.Combine(modsDir,
+                        string.Join(Path.DirectorySeparatorChar, twin, 0, twin.Length - 1));
+                    var tdir = Path.Combine(twinParent, twin[^1]);
+                    var talt = Path.Combine(twinParent, "." + twin[^1]);
+                    if (Directory.Exists(tdir)) { parts = twin; parent = twinParent; dir = tdir; }
+                    else if (Directory.Exists(talt)) { parts = twin; parent = twinParent; dir = talt; }
+                }
+                if (!Directory.Exists(dir)) return LocService.Tr("找不到 Mod 文件夹");
             }
             var trash = EnsureTrashReady(gamePath);
             var baseName = folderName.Replace('/', '_');

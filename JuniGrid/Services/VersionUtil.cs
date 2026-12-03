@@ -53,6 +53,37 @@ internal static class VersionUtil
         => TrySplit(a, out var ap, out var apre) && TrySplit(b, out var bp, out var bpre)
            && Compare(ap, apre, bp, bpre) < 0;
 
+    /// <summary>这个串读不读得出「核心数字段 + 预发布段」。读不出（四段式 <c>1.2.3.4</c>、
+    /// 带中文说明的自由文本）时不要拿它当硬证据：逐字比较可能永不命中，据此拦下载等于
+    /// 把"父包版本串写坏了"变成"这个依赖永远装不上"。</summary>
+    public static bool IsParseable(string? v) => TrySplit(v, out _, out _);
+
+    /// <summary>带预发布段（<c>0.6.4-beta.2</c>）。要求串是这种形态时只认逐字/同族，
+    /// 不能按"版本更高就算"放宽 —— 预发布分支之间的先后不可比。</summary>
+    public static bool HasPrerelease(string? v)
+        => TrySplit(v, out _, out var pre) && pre.Length > 0;
+
+    /// <summary>要求的版本串没被逐字命中时，判断这一页是不是「同一个分支的后继发行」：
+    /// 核心数字段完全相同 + 预发布<b>首段</b>（分支标识）完全相同 + 版本不低于要求。
+    /// <para>用途（实机 2026-12-03）：接手版把旧的 <c>0.6.4-unofficial-mushymato.0</c> 删了、
+    /// 只剩 <c>.1</c>/<c>.2</c>，逐字相等于是落空 —— 而它们本来就满足 SMAPI 的 ≥ 约束。</para>
+    /// <para><b>刻意做窄</b>，两条都不能松：
+    /// 核心号必须相同 —— <c>1.0.4</c> 不能顶 <c>0.6.4</c>，父包自己的页面（完美手册 45150 停在 1.0.4）
+    /// 也在候选池里，一松就会把用户指向父包页；分支首段必须相同 —— 别的 fork 的不同分支不认。</para>
+    /// <para>要求是正式版（无预发布段）时不走这条：那种情况 <see cref="Same"/> 与
+    /// <see cref="IsOlderThan"/> 已覆盖语义，放宽只会引入"页面版本栏随便填"的风险。</para></summary>
+    public static bool SameFamilyAtLeast(string? candidate, string? required)
+    {
+        if (!TrySplit(candidate, out var cc, out var cp)) return false;
+        if (!TrySplit(required, out var rc, out var rp)) return false;
+        if (rp.Length == 0 || cp.Length == 0) return false;
+        if (cc.Length != rc.Length) return false;
+        for (var i = 0; i < rc.Length; i++)
+            if (cc[i] != rc[i]) return false;
+        if (!string.Equals(cp[0], rp[0], StringComparison.OrdinalIgnoreCase)) return false;
+        return Compare(cc, cp, rc, rp) >= 0;
+    }
+
     /// <summary>拆成「核心数字段」+「预发布段」。构建元数据（+ 之后）不参与比较。</summary>
     private static bool TrySplit(string? v, out int[] core, out string[] pre)
     {

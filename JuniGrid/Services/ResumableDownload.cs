@@ -22,6 +22,15 @@ public static class ResumableDownload
     // 掐断本连接，走已有的 Range 续传重试。
     private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(45);
 
+    /// <summary>2026-11-29：等响应头的独立限时。停滞看门狗（StallTimeout）只覆盖
+    /// “响应头到了之后”的 body 读取；连接/TLS/响应头这段此前只有 HttpClient.Timeout
+    /// （下载客户端 30 分钟）兜底 —— 国内到 CDN 的连接黑洞（TCP 连上但永远不回话）
+    /// 会在这段完全静默地挂死，任务中心的僵尸看门狗 60 秒就把任务判成
+    /// 「任务已中断（超过 1 分钟没有任何进度）…请重新触发该操作」，重试还可能再撞。
+    /// 45 秒掐断后转成 IOException 走既有的重试/镜像切换，每一步都有进度行。
+    /// internal 可写仅供测试收缩（SegmentDownloader.Enabled 同款先例）。</summary>
+    internal static TimeSpan HeaderTimeout { get; set; } = TimeSpan.FromSeconds(45);
+
     public static async Task RunAsync(HttpClient http, string url, string destPath,
         Action<string, double?, double?> report, CancellationToken ct = default,
         IEnumerable<string>? fallbackUrls = null)
@@ -31,6 +40,18 @@ public static class ResumableDownload
         // 已有半截数据时优先在当前主机续传（候选主机字节一致，续传也随时可换）。
         var candidates = new List<string> { url };
         if (fallbackUrls is not null) candidates.AddRange(fallbackUrls);
+        // 2026-11-29：只放 http/https 进引擎。其它 scheme（实锤是 nxm://：站点直取通道把
+        // nmm=1 页面上的一次性凭据链接当直链递了进来）在 HttpClient 上必抛
+        // NotSupportedException —— 那是协议错误，不是网络中断，却被下面的 catch 按
+        // 可重试错误从 0 B 重试 5 次（用户反馈原文：「连接中断（不支持"nxm"方案），
+        // 从 0 B 处续传」）。坏候选直接剔除；一条能用的都没有就立即判死，消息带原 scheme
+        // 便于定位是从哪个通道漏进来的。
+        candidates.RemoveAll(c => !IsHttpUrl(c));
+        if (candidates.Count == 0)
+        {
+            var scheme = Uri.TryCreate(url, UriKind.Absolute, out var parsed) ? parsed.Scheme : "(无法解析)";
+            throw new PermanentDownloadException($"下载地址不是 http/https 直链（scheme={scheme}），无法下载");
+        }
         var candIndex = 0;
 
         long written = 0, totalBytes = 0;
@@ -47,7 +68,7 @@ public static class ResumableDownload
                 using var req = new HttpRequestMessage(HttpMethod.Get, candidates[candIndex]);
                 if (written > 0)
                     req.Headers.Range = new RangeHeaderValue(written, null);
-                using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                using var res = await SendWithHeaderTimeoutAsync(http, req, ct);
                 // v1.1.7：本地已有完整文件时服务器回 416 —— 视为下载已完成，直接进入安装段
                 if (res.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && written > 0)
                 {
@@ -175,6 +196,26 @@ public static class ResumableDownload
         }
     }
 
+    /// <summary>SendAsync + 响应头独立限时（见 HeaderTimeout 的说明）。
+    /// 超时转成 IOException —— 既有 catch 把它当网络中断处理：报进度行并重试/换镜像。
+    /// 外层 ct 被取消时原样抛 OCE，保持暂停/取消语义不变。</summary>
+    private static async Task<HttpResponseMessage> SendWithHeaderTimeoutAsync(
+        HttpClient http, HttpRequestMessage req, CancellationToken ct)
+    {
+        using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        headerCts.CancelAfter(HeaderTimeout);
+        try
+        {
+            return await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new IOException($"连接无响应（{HeaderTimeout.TotalSeconds:0} 秒没等到响应头），换路重试");
+        }
+        // SendAsync 已完成，撤销限时：body 读取交给停滞看门狗，45 秒 timer 不再有意义
+        finally { headerCts.CancelAfter(Timeout.InfiniteTimeSpan); }
+    }
+
     /// <summary>流读到 EOF 之后必须过这一关才算"下完了"。
     /// 服务器/镜像提前关流时 <c>ReadAsync</c> 同样返回 0，只看 EOF 就会把半截文件当成功。
     /// 拿不到 Content-Length（<paramref name="totalBytes"/> 为 0）时无从判断，交给上层的
@@ -196,6 +237,12 @@ public static class ResumableDownload
 
     /// <summary>v1.1.2：4xx 等永久性下载错误 —— 重试没有意义，立即失败（由任务中心显示原因）</summary>
     public sealed class PermanentDownloadException(string message) : Exception(message);
+
+    /// <summary>2026-11-29：下载引擎只接受 http/https（见 RunAsync 入口的 scheme 闸）。</summary>
+    private static bool IsHttpUrl(string? u)
+        => u is not null
+           && (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+               || u.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
 
     private sealed class RestartDownloadFromZeroException(string message) : IOException(message);
 

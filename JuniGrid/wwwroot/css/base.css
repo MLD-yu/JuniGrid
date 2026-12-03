@@ -220,7 +220,8 @@ html, body {
     margin: 0;
     overflow: hidden;
     background: transparent;
-    border-radius: 10px;   /* 匹配 Win11 DWM 圆角；这里之前遗漏了 32px 导致图三右下角背景色角比窗口大 */
+    border-radius: 20px;   /* 与窗口自裁区域（MainWindow.CornerRadiusDip）保持一致；
+                              这里也必须给，否则 body 自己的 10px 会把 .jg-shell 的圆角裁小 */
 }
 body.jg-max, html:has(body.jg-max) { border-radius: 0; }
 body {
@@ -270,16 +271,21 @@ body.jg-booting #app > * { opacity: 0 !important; visibility: hidden !important;
 ::-webkit-scrollbar-button { display: none; }   /* 去掉默认滚动条两端的箭头 */
 ::-webkit-scrollbar-corner { background: transparent; }
 
+/* v1.3.8：窗口圆角加大到 16px（与 index.html #app、splash 终态圆角三方一致）。
+   超出 DWM 系统圆角（≈8px）的部分露出 body 底色，所以 body 铺同款 shell 渐变。 */
+body { background: var(--jg-shell-grad); }
+
 /* -------- Shell layout -------- */
 .jg-shell {
     position: relative;      /* TaskDock 用 absolute 挂在这上面，保证不跑出可视区 */
     display: flex;
     flex-direction: column;
     height: 100%;            /* 跟随 html/body/#app 的 100% 高度链，见 index.html 注释 */
-    border-radius: 10px;   /* 匹配 Win11 DWM 圆角，原来是 32px 导致按钮背景角比窗口角圆得多 */
+    border-radius: 20px;   /* v1.3.10：20px（窗口区域裁剪同值；splash 终态与此一致） */
     overflow: hidden;
     background: var(--jg-shell-grad);
 }
+body.jg-max .jg-shell { border-radius: 0; }   /* 最大化同步归零（与 #app 同规则，避免角落露底色 */
 
 .jg-body { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .jg-content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; height: 100%; }
@@ -441,7 +447,7 @@ body.jg-max .jg-winbtn-close { border-radius: 0; }
    不支持该 API 的旧 WebView2 或开了「减少动效」时 JS 压根不启动过渡，
    下面这些规则自然不生效，主题照旧瞬间切换。
    ============================================================ */
-html { --jg-win-radius: 10px; }
+html { --jg-win-radius: 20px; }
 html:has(body.jg-max) { --jg-win-radius: 0; }
 
 /* 关掉默认的交叉淡入：新版盖在旧版上做裁切，两者都不该再叠一层透明度，否则圆边缘发灰 */

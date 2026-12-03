@@ -123,7 +123,9 @@ public static class SegmentDownloader
 
             if (Enumerable.Range(0, lanes).All(i => checkpoint.Cursors[i] > ends[i]))
             {
-                if (await DownloadIntegrity.CheckMd5Async(part, expectedMd5, ct).ConfigureAwait(false)
+                if (await DownloadIntegrity.CheckMd5Async(part, expectedMd5, ct,
+                        progress: (b, _) => report($"正在校验文件完整性…（{ResumableDownload.FormatBytes(b)}）", null, 0))
+                    .ConfigureAwait(false)
                     == DownloadIntegrity.Md5Verdict.Mismatch)
                 {
                     DeletePartial(part, statePath);
@@ -276,7 +278,9 @@ public static class SegmentDownloader
                 DeletePartial(part, statePath);
                 return false;
             }
-            if (await DownloadIntegrity.CheckMd5Async(part, expectedMd5, ct).ConfigureAwait(false)
+            if (await DownloadIntegrity.CheckMd5Async(part, expectedMd5, ct,
+                    progress: (b, _) => report($"正在校验文件完整性…（{ResumableDownload.FormatBytes(b)}）", null, 0))
+                .ConfigureAwait(false)
                 == DownloadIntegrity.Md5Verdict.Mismatch)
             {
                 DeletePartial(part, statePath);

@@ -5,7 +5,9 @@
 
 <div class="jg-titlebar">
     <div class="jg-titlebar-drag" @ref="_dragZone">
-        <div class="jg-brand">
+        @* data-notrans：品牌名不许进自动翻译 —— 引擎会把 JuniGrid 当拼写错误改成
+           JuneGrid 再写回 DOM（2026-12-02 用户截图：标题栏显示 JuneGrid）。 *@
+        <div class="jg-brand" data-notrans>
             <img class="jg-logo-img" src="assets/junigrid-logo-64.png" alt="JG" style="width:24px;height:24px;border-radius:6px" />
             <div class="jg-brand-text">
                 <span class="jg-brand-name">JuniGrid</span>

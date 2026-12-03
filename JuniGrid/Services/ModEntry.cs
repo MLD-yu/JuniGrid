@@ -26,6 +26,9 @@ public sealed class ModEntry
     public string? MinApiVersion { get; set; }
     public List<string> ContentPackIds { get; set; } = new(); // 它作为内容包时依赖的宿主 mod UniqueID（合并进 Dependencies 用于缺失检测）
     public bool HasManifest { get; set; } = true;   // false = 该文件夹没有有效 manifest（用文件夹名兜底）
+    /// <summary>Portraiture/Portraits 下的原生肖像子包：没有 manifest 是正常形状，不该显示「无清单」警告。
+    /// 启禁靠 Portraits/ ↔ Portraits.disabled/ 搬目录（点前缀对 Portraiture 无效）。</summary>
+    public bool IsPortraiturePack { get; set; }
     /// <summary>v0.45.0：分类标签（仿 PCL2），在列表行简介前显示。代码 Mod / 内容包 / 代码·内容包；都不是则为空。</summary>
     public string Category { get; set; } = "";
 

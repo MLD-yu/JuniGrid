@@ -382,7 +382,9 @@ public sealed partial class InstallService
                 var pack = zip;
                 var cached = CachedPack(modId, file.FileId);
                 if (cached is not null
-                    && await DownloadIntegrity.CheckMd5Async(cached, file.Md5, ct) == DownloadIntegrity.Md5Verdict.Mismatch)
+                    && await DownloadIntegrity.CheckMd5Async(cached, file.Md5, ct,
+                        progress: (b, _) => Step(LocService.Tf("正在校验缓存包完整性…（{0}）",
+                            ResumableDownload.FormatBytes(b)), null, 0)) == DownloadIntegrity.Md5Verdict.Mismatch)
                 {
                     AppLog.Warn("Download", $"缓存 MD5 不符，丢弃后重新下载 mod={modId} file={file.FileId}");
                     try { File.Delete(cached); } catch { }
@@ -517,13 +519,13 @@ public sealed partial class InstallService
                     // 这一段（解压 + 探针 + 落盘）没有任何字节进度可报，卡在 95% 只会让人
                     // 以为还差 5% 没下完，一直盯着一个不动的数字等（2026-11-04 用户反馈）。
                     Step(LocService.Tr("正在安装到 Mods…"), 100);
-                    // v1.6.5：Portraiture 素材包（无 manifest+PNG）在 ModService 内直接转换成
-                    // CP 肖像包，不再依赖/安装 Portraiture 框架。包名用任务标题（可能被翻译
+                    // Portraiture 肖像包（无 manifest+全是图片+页面登记了 Portraiture 前置）由
+                    // ModService 装进框架的 Portraits/ 目录，不转 CP、不烤本体。包名用任务标题（可能被翻译
                     // 服务机翻，仅作目录名/展示，无碍功能）。
-                    var packReqs = await PackRequirementsIfManifestlessAsync(pack, modId);
+                    var (packReqs, packDesc) = await PackRequirementsIfManifestlessAsync(pack, modId);
                     err = await Task.Run(() => _mods.InstallNew(cfg.GamePath, pack, out modName, modId,
                         portraiturePackName: taskTitle, cfg: _cfg, installNotes: notes,
-                        packRequirements: packReqs,
+                        packRequirements: packReqs, portraitureDescription: packDesc,
                         progress: msg => _center.Report(task, msg), ct: ct), ct);
                 }
                 finally { ExitInstallGate(); }
@@ -613,7 +615,7 @@ public sealed partial class InstallService
                     + (notes.Count > 0 ? " · " + string.Join(" · ", notes) : "");
                 _center.Finish(task, true, done);
                 Notify();
-                // P0-3：直装可能落入肖像包（含 Portraiture→CP 转换）→ 立绘页重扫
+                // P0-3：直装可能落入 Portraiture 肖像子包（装在框架目录里面，watcher 看不见）→ Mods 页重扫
                 NotifyPortraits();
                 return null;
             }
@@ -955,9 +957,10 @@ public sealed partial class InstallService
         // 把解析出来的真直链塞回去即可，不再新建任务。
         if (parsed && NexusWebDownloadService.HasPending(pendingMod, pendingFile))
         {
+            NexusDownloadResult? hand = null;
             try
             {
-                var hand = await _nexus.GetNxmDownloadUrlAsync(pendingMod, pendingFile, pendingKey, pendingExp);
+                hand = await _nexus.GetNxmDownloadUrlAsync(pendingMod, pendingFile, pendingKey, pendingExp);
                 if (NexusWebDownloadService.TryDeliver(pendingMod, pendingFile, hand.Url, hand.Mirrors))
                 {
                     AppLog.Info("Install", $"nxm 回流已并入正在进行的任务 mod={pendingMod} file={pendingFile}");
@@ -969,6 +972,18 @@ public sealed partial class InstallService
             {
                 // 认领失败不能把整条回流堵死 —— 落到下面照旧走独立安装
                 AppLog.Warn("Install", "nxm 回流合流失败：" + ex.Message);
+            }
+            // 2026-11-30：账号不一致 / 凭据失效（HTTP 400/401/403）属于「再点一次也不会好」的错误
+            // —— 直接把人话原因交给正在等直链的那条任务。旧逻辑在这里只记一句「合流失败」就把
+            // 回流丢掉，等待中的任务要一直挂到隐藏窗口超时，最后报一句笼统的
+            // 「没能在 Nexus 页面拿到下载链接」，真正的账号问题反而看不见。超时 / 5xx 不判死：
+            // 隐藏窗口可能还会再代按一次，下一张 nxm 还有机会。
+            if (hand is { Url: null, Error: not null } && IsNxmAuthRejection(hand.Error)
+                && NexusWebDownloadService.TryFailPending(pendingMod, pendingFile, hand.Error))
+            {
+                AppLog.Warn("Install", $"nxm 凭据解析被拒（{hand.Error}），已把原因交给等待中的任务");
+                Notify();
+                return;
             }
         }
 
@@ -1045,7 +1060,9 @@ public sealed partial class InstallService
                 var expectedMd5 = await ExpectedMd5Async(modId, fileId, ct);
                 var cached = CachedPack(modId, fileId);
                 if (cached is not null
-                    && await DownloadIntegrity.CheckMd5Async(cached, expectedMd5, ct) == DownloadIntegrity.Md5Verdict.Mismatch)
+                    && await DownloadIntegrity.CheckMd5Async(cached, expectedMd5, ct,
+                        progress: (b, _) => Step(LocService.Tf("正在校验缓存包完整性…（{0}）",
+                            ResumableDownload.FormatBytes(b)), null, 0)) == DownloadIntegrity.Md5Verdict.Mismatch)
                 {
                     AppLog.Warn("Download", $"缓存 MD5 不符，丢弃后重新下载 mod={modId} file={fileId}");
                     try { File.Delete(cached); } catch { }
@@ -1117,10 +1134,10 @@ public sealed partial class InstallService
                     var nxmTitle = task.Title.StartsWith("下载并安装 ") ? task.Title["下载并安装 ".Length..] : null;
                     // v1.6.5：Portraiture 素材包直接转换成 CP 肖像包（不再装框架）
                     // v1.1.8：同直装路径，InstallNew 丢线程池，避免冻住 UI
-                    var nxmPackReqs = await PackRequirementsIfManifestlessAsync(zip, modId);
+                    var (nxmPackReqs, nxmPackDesc) = await PackRequirementsIfManifestlessAsync(zip, modId);
                     nxmErr = await Task.Run(() => _mods.InstallNew(cfg.GamePath, zip, out modName, modId,
                         portraiturePackName: nxmTitle, cfg: _cfg, installNotes: nxmNotes,
-                        packRequirements: nxmPackReqs,
+                        packRequirements: nxmPackReqs, portraitureDescription: nxmPackDesc,
                         progress: msg => _center.Report(task, msg), ct: ct), ct);
                 }
                 finally { ExitInstallGate(); }
@@ -1194,10 +1211,12 @@ public sealed partial class InstallService
 
     private void Notify() => OnChanged?.Invoke();
 
-    /// <summary>P0-3：磁盘上肖像包/框架变化后，让已打开的立绘页重扫（未打开则无订阅、无操作）。</summary>
+    /// <summary>P0-3：磁盘上肖像包/框架变化后让 Mods 页重扫。原来发的是 "portraits"（立绘页已移除，
+    /// 没有订阅者）—— 而 Portraiture 肖像子包建在框架目录【里面】，Mods 页的文件监听
+    /// 不开 IncludeSubdirectories 看不见，不显式触发就会「装上了但列表里没有」。</summary>
     private void NotifyPortraits()
     {
-        try { _pageRefresh.Request("portraits"); }
+        try { _pageRefresh.Request("mods"); }
         catch { /* 刷新信号失败不影响安装结果 */ }
     }
 
@@ -1213,19 +1232,26 @@ public sealed partial class InstallService
     // 并附 Nexus 页面链接，不再浪费 API 请求额度。
     // ------------------------------------------------------------------
 
-    /// <summary>没有 manifest.json 的包（汉化补丁 / 覆盖型文件包）在 ModService 里靠<b>包内路径</b>
-    /// 认宿主；整包只有一个裸 <c>zh.json</c> 时连那层路径都没有（实测 41314），此时唯一说得出
-    /// 宿主是谁的地方，是作者在这个包自己页面上登记的那条前置。
-    /// <para>所以：只在【整包没有 manifest.json】时才发这一次免 key 请求，正常 mod 一次都不发；
-    /// "有没有 manifest"交给 ModService.ArchiveHasManifest 按魔数分派 —— 用 ZipFile 直接 peek
-    /// 会漏掉"扩展名叫 .zip、内容其实是 RAR"的包（实测 31795「Grandpa's Farm 中文翻译」）。</para></summary>
-    private async Task<IReadOnlyList<NexusRequirement>?> PackRequirementsIfManifestlessAsync(
-        string zipPath, int? modId)
+    /// <summary>没有 manifest.json 的包（汉化补丁 / 覆盖型文件包 / Portraiture 肖像包）在 ModService 里
+    /// 靠<b>包内路径</b>认宿主；整包只有一个裸 <c>zh.json</c> 时连那层路径都没有（实测 41314），此时
+    /// 唯一说得出宿主是谁的地方，是作者在这个包自己页面上登记的那条前置。<b>肖像包还要带上正文</b>
+    /// （实机 2026-11-25，55967：要求表整页是空的，只有正文写着「需要前置 Portraiture(999)」）。
+    /// <para>所以：只在【整包没有 manifest.json】时才发这一次免 key 请求（Requirements + description
+    /// 同一条 GraphQL），正常 mod 一次都不发；"有没有 manifest"交给 ModService.ArchiveHasManifest
+    /// 按魔数分派 —— 用 ZipFile 直接 peek 会漏掉"扩展名叫 .zip、内容其实是 RAR"的包
+    /// （实测 31795「Grandpa's Farm 中文翻译」）。</para></summary>
+    private async Task<(IReadOnlyList<NexusRequirement>? Reqs, string? Description)>
+        PackRequirementsIfManifestlessAsync(string zipPath, int? modId)
     {
-        if (modId is not > 0) return null;
-        if (ModService.ArchiveHasManifest(zipPath)) return null;
-        try { return await _nexus.GetModRequirementsAsync(modId.Value); }
-        catch (Exception ex) { AppLog.Warn("Install", $"读 #{modId} 页面登记的前置失败：{ex.Message}"); return null; }
+        if (modId is not > 0) return (null, null);
+        if (ModService.ArchiveHasManifest(zipPath)) return (null, null);
+        try
+        {
+            var r = await _nexus.GetPackIntentAsync(modId.Value);
+            return r is null ? (null, null) : (r.Value.Reqs, r.Value.Description);
+        }
+        catch (Exception ex)
+        { AppLog.Warn("Install", $"读 #{modId} 页面登记的前置失败：{ex.Message}"); return (null, null); }
     }
 
     public sealed record DependencyRunItem(string Uid, string Status, string? Name, int? ModId, string? Detail);
@@ -1246,15 +1272,48 @@ public sealed partial class InstallService
         if (string.IsNullOrWhiteSpace(cfg.GamePath))
             return LocService.Tr("还没设置游戏目录 —— 先到「设置」页选择");
 
-        var task = _center.Start(
-            onlyUids is null ? "一键安装缺失依赖" : $"安装缺失依赖（{onlyUids.Count} 项）", "install");
+        // 2026-12-02：一条依赖一个任务行。
+        // <para>原来整轮只挂一条「一键安装缺失依赖」，两个依赖的行在同一张卡片里滚同一段文案
+        // （「正在处理 A…」→「正在获取 B 的文件信息…」），看不出谁装完了、谁还没开始
+        // （用户反馈：「合并成一个任务太那啥了」）。现在每个依赖各占一行，有自己的状态。</para>
+        // <para>这条 root 只剩两个用途：<b>整轮令牌</b>（暂停/移除 = 停掉整轮，依赖是串行的，
+        // 分不出「只停这一条」）和<b>续传挂载点</b>。它不进任务列表（silent），用户看到的
+        // 每一行都是某个依赖自己的进度。</para>
+        var root = _center.Start(
+            onlyUids is null ? "一键安装缺失依赖" : $"安装缺失依赖（{onlyUids.Count} 项）", "install", silent: true);
+        TaskItem current = root;   // 当前正在处理的那个依赖任务（Step 报到它）
         async Task<string?> RunAsync(CancellationToken ct)
         {
         var runCt = ct;   // 这一跑的令牌；继续会换新令牌，旧 worker 不得再碰共享文件
-        void Step(string msg, double? pct = null, double? speed = null) => _center.Report(task, msg, pct, speed);
+        // 当前依赖自己的令牌：点这一行的「暂停/移除」只中断这一条；换下一个依赖时再换令牌。
+        // 不能直接用 ct —— 那是 root 的，用户点的是某一行的按钮，得让它真能停下来。
+        var ctNow = ct;
+        // 从「暂停」点进来的（继续/重试）：上一跑停在暂停态的那一行不该继续赖在列表里。
+        // 这一跑会重扫磁盘，同一个依赖会在下面的循环里重新建行接续（已装的不会再出现）。
+        if (current.Status == "paused") _center.Remove(current);
+        void Step(string msg, double? pct = null, double? speed = null) => _center.Report(current, msg, pct, speed);
 
         Interlocked.Increment(ref _busyCount);
         var outcomes = new List<DependencyRunItem>();
+        // 这一行的终态：从 outcomes 里翻这一条依赖的结论（跳过 / 需手动 / 找不到 / 失败 /
+        // 装成功都各记了一笔）。每个出口调一次 —— 漏一处的代价是那一行永远挂在
+        // 「运行中」等看门狗回收。取消/暂停时不收尾：交给外层 catch 写「已暂停」。
+        void CloseDep(string dep)
+        {
+            if (ctNow.IsCancellationRequested || current.Status != "running") return;
+            var o = outcomes.LastOrDefault(x =>
+                string.Equals(x.Uid, dep, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrWhiteSpace(o?.Name))
+                current.Title = LocService.Tf("安装 {0}", o!.Name);
+            // 与整轮口径一致：installed / manual / framework 都算走得通，
+            // 只有 unresolved（N 网找不到）和 failed（下载/安装失败）是失败。
+            var good = o is not null && o.Status is "installed" or "manual" or "framework";
+            var finalLine = o?.Detail
+                ?? (good ? LocService.Tf("✓ 已安装 {0}", o?.Name ?? dep) : null);
+            // 成功不打扰（任务行自己变绿），失败才弹一条红 toast —— 原来整轮只弹
+            // 一次，现在每条依赖各自收尾，得把「是哪一条失败了」说出来。
+            _center.Finish(current, good, finalLine, announce: !good);
+        }
         var toOpen = new List<string>();   // v1.2.2：需手动的依赖页面，结束时批量在浏览器打开
         var processed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // 依赖 UID → 声明它的父包 Nexus 页面号（跨轮累积：传递依赖在第二轮才露头时，
@@ -1332,20 +1391,37 @@ public sealed partial class InstallService
                 firstRound = false;
                 if (batch.Count == 0) break;
 
-                var total = processed.Count + batch.Count;
-
                 foreach (var dep in batch)
                 {
                     ct.ThrowIfCancellationRequested();
                     processed.Add(dep);
-                    var idx = processed.Count;
-                    Step(LocService.Tf("({0}/{1}) 正在处理 {2}…", idx, total, dep), Math.Round(idx * 90.0 / (total + 1), 1));
+
+                    // ── 这一条依赖自己的任务行 ──
+                    // 标题先用 UID，解析到 mod 名之后在 CloseDep 里就地改成名字：UID 虽然长，
+                    // 但至少是用户能在 manifest 里对上的那串；写成「依赖 1/2」反而认不出是谁。
+                    current = _center.Start(LocService.Tf("安装 {0}", dep), "install");
+                    // 点这一行的「继续」= 重跑整轮 —— 流程本来就是重扫磁盘找「还缺什么」，
+                    // 已装的不会再出现，所以等价于「接着装剩下的」。
+                    _center.RegisterResume(current,
+                        token => Task.Run(() => RunAsync(token), CancellationToken.None));
+                    // 这一行能停：它自己的 Cts ∪ 整轮令牌（整轮被暂停时一起停）
+                    var depCts = CancellationTokenSource.CreateLinkedTokenSource(ct, current.Cts.Token);
+                    ctNow = depCts.Token;
+
+
+                    // 这一行的进度从 0 起算：每条依赖各占一条任务，分母就是它自己。
+                    // 以前这里是 idx*90/(total+1) —— 那是「整轮一条任务」时代给第几个
+                    // 依赖留的刻度，拆成一行一条之后它变成「刚开始就 45%」（本轮只剩
+                    // 1 个依赖时 1*90/2），用户第一眼就以为快装完了（2026-12-02 截图）。
+                    Step(LocService.Tf("正在处理 {0}…", dep), 0);
+
 
                     // ① 加载器本体不是 mod，自动装不进去
                     if (dep.Equals("SMAPI", StringComparison.OrdinalIgnoreCase))
                     {
                         outcomes.Add(new DependencyRunItem(dep, "framework", "SMAPI", null,
                             "SMAPI 是 mod 加载器本体，无法作为普通 mod 安装 —— 请用 SMAPI 安装器（启动器首页可检查/更新 SMAPI）"));
+                        CloseDep(dep);
                         continue;
                     }
 
@@ -1362,6 +1438,7 @@ public sealed partial class InstallService
                             "父包 manifest 里这条依赖写的不是 UID（夹了中文/说明文字），任何搜索都不会命中 —— "
                             + "已打开 N 网搜索页，请人工确认后点 Mod Manager Download"));
                         Step(LocService.Tf("✗ {0}：清单里这条依赖不是 UID，无法自动匹配", dep));
+                        CloseDep(dep);
                         continue;
                     }
 
@@ -1376,6 +1453,7 @@ public sealed partial class InstallService
                         if (parent.NexusId is int pid)
                             toOpen.Add($"https://www.nexusmods.com/stardewvalley/mods/{pid}");
                         Step(LocService.Tf("⏭ {0}：「{1}」包内子模块，随宿主一起装", dep, parent.Name));
+                        CloseDep(dep);
                         continue;
                     }
 
@@ -1386,27 +1464,42 @@ public sealed partial class InstallService
                     parentsByDep.TryGetValue(dep, out var parents);
 
                     // ── 版本证据闸（实机 2026-10-12）──
-                    // 本机装着这个依赖、却仍低于某个父包的要求时，「它自己来自哪一页」不再是答案：
-                    // 那一页可能根本给不出要求的版本（完美手册要 0.6.4-unofficial-mushymato.0，
-                    // focustense 的 28870 整页最高 0.6.1 —— 而我们一遍遍把用户领回那一页，红字永远消不掉）。
-                    // 只有「文件版本表里逐字含有要求串」的那一页才算数；一页都没有 ⇒ 不给任何页面号。
+                    // 父包对这条依赖写了 MinimumVersion 时，「装哪一版」是有硬证据的：
+                    // 只有「文件版本表里含有要求那一版」的页面才算数，一页都没有 ⇒ 不给页面号。
+                    // 本机那份来自的页<b>不是</b>答案 —— 它可能就是原作者那页（完美手册要
+                    // 0.6.4-unofficial-mushymato.0，focustense 的 28870 整页最高 0.6.1，
+                    // 而我们一遍遍把用户领回去，红字永远消不掉）。
+                    // 2026-12-03：这条闸原来只在「本机已装」时开。装的人是空的（纯缺失）时，
+                    // 先按名字猜一页 → 猜中 28870 → 装 0.6.1 → 红字仍在 → 再走一遍本闸换 43861，
+                    // 白扣一次下载、白等一轮安装。既然父包已经给了版本证据，缺失时也该先用它。
                     int? provider = null;
                     string providerName = "";
                     var needs = needsByDep.TryGetValue(dep, out var needList) ? needList : new List<string>();
-                    if (installedMap.TryGetValue(dep, out var installedDep) && needs.Count > 0)
+                    var haveInstalled = installedMap.TryGetValue(dep, out var installedDep);
+                    // 要求串读不出版本号（四段式/夹中文）时不启用硬证据：逐字比较可能永不命中，
+                    // 据此拦下载等于把"父包版本串写坏了"变成"这个依赖永远装不上"。
+                    var needsAreVerifiable = needs.Count > 0 && needs.All(n => VersionUtil.IsParseable(n));
+                    if (needs.Count > 0 && (haveInstalled || needsAreVerifiable))
                     {
                         var hit = await FindDependencyProviderAsync(
-                            cfg, dep, needs, installedDep.NexusId, parents);
+                            cfg, dep, needs, haveInstalled ? installedDep!.NexusId : null, parents);
                         if (hit is (int hid, string hname)) { provider = hid; providerName = hname; }
                     }
-                    if (provider is null && needs.Count > 0 && installedMap.ContainsKey(dep))
+                    // 硬失败闸：本机装着（口径不变），或者没装但版本串读得出来 —— 都不许退回"猜一页"。
+                    // 后者原来会装上一个版本不对的包，装完红字还在，用户以为装过了。
+                    if (provider is null && needsAreVerifiable)
                     {
                         var needLabel = string.Join("、", needs);
+                        var haveVer = haveInstalled ? installedDep!.Version : null;
                         Step(LocService.Tf("✗ {0}：N 网候选页都没有 {1} 这一版", dep, needLabel));
                         outcomes.Add(new DependencyRunItem(dep, "manual", dep, null,
-                            LocService.Tf("要求 {0}，本机 {1}；候选页的文件版本表里没有逐字等于该要求的版本"
-                                + " —— 这一版可能只在 GitHub 等站外发布，不再指向任何 N 网页面",
-                                needLabel, installedDep.Version)));
+                            haveVer is null
+                                ? LocService.Tf("要求 {0}；候选页的文件版本表里没有这一版"
+                                    + " —— 这一版可能只在 GitHub 等站外发布，不再指向任何 N 网页面", needLabel)
+                                : LocService.Tf("要求 {0}，本机 {1}；候选页的文件版本表里没有这一版"
+                                    + " —— 这一版可能只在 GitHub 等站外发布，不再指向任何 N 网页面",
+                                    needLabel, haveVer)));
+                        CloseDep(dep);
                         continue;
                     }
 
@@ -1419,6 +1512,7 @@ public sealed partial class InstallService
                             outcomes.Add(new DependencyRunItem(dep, "manual", providerName, provId,
                                 "已在浏览器打开这一版真正所在的页面 —— 点「Mod Manager Download」，启动器会自动接管下载（应用内通道未取到链接）"));
                             toOpen.Add($"https://www.nexusmods.com/stardewvalley/mods/{provId}");
+                            CloseDep(dep);
                             continue;
                         }
                         var face = await FirstCandidateAsync(cfg, dep, preResolved, parents);
@@ -1430,20 +1524,24 @@ public sealed partial class InstallService
                             {
                                 Step(LocService.Tf("✗ {0}：Nexus 搜索不到匹配的 mod，已打开搜索页转人工", dep));
                                 AddUnresolvedOutcome(dep, toOpen, outcomes);
+                                CloseDep(dep);
                             }
                             else
                             {
                                 Step(LocService.Tf("✗ {0}：N 网搜索这次没答上来（网络/限流），已打开搜索页转人工", dep));
                                 AddUnresolvedOutcome(dep, toOpen, outcomes, searchUnanswered: true);
+                                CloseDep(dep);
                             }
+                            CloseDep(dep);
                             continue;
                         }
                         Step(LocService.Tf("⏭ {0}：应用内没能自动下载，已打开网页转手动", dep));
                         outcomes.Add(new DependencyRunItem(dep, "manual", hit.Name, hit.Id,
                             dep.Equals(ModService.PortraitureFrameworkUid, StringComparison.OrdinalIgnoreCase)
-                                ? "Portraiture 框架需手动下载 —— 点「Mod Manager Download」后启动器自动接管；装完请到立绘页确认素材包"
+                                ? "Portraiture 框架需手动下载 —— 点「Mod Manager Download」后启动器自动接管；装好后肖像包会列在 Mods 页，游戏内按 P 切换"
                                 : "已在浏览器打开此页面 —— 点「Mod Manager Download」，启动器会自动接管下载安装（应用内通道未取到链接）"));
                         toOpen.Add($"https://www.nexusmods.com/stardewvalley/mods/{hit.Id}");
+                        CloseDep(dep);
                         continue;
                     }
 
@@ -1469,9 +1567,9 @@ public sealed partial class InstallService
                         // ③ 逐候选：下载 → 校验 UniqueID → 安装（每批最多试 3 个，免费限速下省带宽）
                         foreach (var c in cands.Take(3))
                         {
-                            ct.ThrowIfCancellationRequested();
-                            Step(LocService.Tf("({0}/{1}) 正在获取 {2} 的文件信息…", idx, total, c.Name));
-                            var file = await _nexus.GetLatestMainFileAsync(c.Id, patient: true, ct: ct);
+                            ctNow.ThrowIfCancellationRequested();
+                            Step(LocService.Tf("正在获取 {0} 的文件信息…", c.Name));
+                            var file = await _nexus.GetLatestMainFileAsync(c.Id, patient: true, ct: ctNow);
                             if (file is null) { lastErr = LocService.Tr("找不到可下载的文件"); continue; }
 
                             // ── 同页分支闸（实机 2026-11-16）──
@@ -1496,7 +1594,9 @@ public sealed partial class InstallService
 
                             var cached = CachedPack(c.Id, file.FileId);
                             if (cached is not null
-                                && await DownloadIntegrity.CheckMd5Async(cached, file.Md5, ct)
+                                && await DownloadIntegrity.CheckMd5Async(cached, file.Md5, ctNow,
+                                    progress: (b, _) => Step(LocService.Tf("正在校验缓存包完整性…（{0}）",
+                                        ResumableDownload.FormatBytes(b)), null, 0))
                                     == DownloadIntegrity.Md5Verdict.Mismatch)
                             {
                                 AppLog.Warn("Download", $"依赖缓存 MD5 不符，丢弃后重新下载 mod={c.Id} file={file.FileId}");
@@ -1508,7 +1608,7 @@ public sealed partial class InstallService
                             {
                                 // 免费账号先走应用内隐藏窗口；两条路都失败才转手动。
                                 dl = await ResolveDownloadUrlAsync(c.Id, file.FileId,
-                                    (msg, pct, spd) => Step(msg, pct, spd), ct, task);
+                                    (msg, pct, spd) => Step(msg, pct, spd), ctNow, current);
                                 if (dl.NeedsPremium)
                                 {
                                     premiumBlocked = true;
@@ -1530,43 +1630,47 @@ public sealed partial class InstallService
                                 if (cached is null)
                                 {
                                     var progress = new Progress<NexusDownloadProgress>(p => Step(p.Message, p.Percent, p.SpeedMBps));
-                                    Step(LocService.Tf("({0}/{1}) 正在下载 {2}…", idx, total, c.Name), null, 0);
+                                    Step(LocService.Tf("正在下载 {0}…", c.Name), null, 0);
                                     // v1.3.32：依赖是「下一个装一个」，每一轮各自进出下载段 ——
                                     // 行首在「下载中 / 安装中」之间来回切，比一直挂「准备中」诚实
-                                    task.Downloading = true;
-                                    TrackPartialDownload(task, zipPath, ct);
+                                    current.Downloading = true;
+                                    TrackPartialDownload(current, zipPath, ctNow);
                                     await _nexus.DownloadFileAsync(dl!.Url!, zipPath, progress,
-                                        ct, dl.Mirrors, file.Md5,
-                                        preservePartialOnCancellation: () => !MayDiscardHalfPack(task, ct));
-                                    TrackPartialDownload(task, null, ct);
-                                    task.Downloading = false;
+                                        ctNow, dl.Mirrors, file.Md5,
+                                        preservePartialOnCancellation: () => !MayDiscardHalfPack(current, ctNow));
+                                    TrackPartialDownload(current, null, ctNow);
+                                    current.Downloading = false;
                                 }
                                 else
                                 {
-                                    TrackPartialDownload(task, null, ct);
-                                    Step(LocService.Tf("({0}/{1}) 使用本机已下载的 {2}…", idx, total, c.Name));
+                                    TrackPartialDownload(current, null, ctNow);
+                                    Step(LocService.Tf("使用本机已下载的 {0}…", c.Name));
                                 }
-                                if (ct.IsCancellationRequested)
-                                    return task.Status == "paused" ? "已暂停" : "已取消";
+                                if (ctNow.IsCancellationRequested)
+                                    return current.Status == "paused" ? "已暂停" : "已取消";
 
-                                Step(LocService.Tf("({0}/{1}) 正在安装 {2}…", idx, total, c.Name), Math.Round(idx * 95.0 / (total + 1), 1));
+                                // 下载段已经把百分比推到 100（NexusDownloadProgress 是 0-100
+                                // 的原始值），安装段就停在 100 —— 和单包直装同一口径
+                                // （见 InstallSingleAsync 的「正在安装到 Mods…」也是 100）。
+                                // 以前这里写 idx*95/(total+1)，会在下完之后把进度条拽回去。
+                                Step(LocService.Tf("正在安装 {0}…", c.Name), 100);
                                 string? modName = null;
                                 // 解压 + 肖像校验 + CP 转换，期间不报任何进度 ⇒ 豁免看门狗，
                                 // 否则装大包时会被误判成"工人已死"（实测这段可达 50s+）。
-                                using var depLongRun = _center.BeginLongRunning(task);
-                                task.Installing = true;
-                                await EnterInstallGateAsync(Step, Math.Round(idx * 95.0 / (total + 1), 1), ct);
+                                using var depLongRun = _center.BeginLongRunning(current);
+                                current.Installing = true;
+                                await EnterInstallGateAsync(Step, 100, ctNow);
                                 string? err;
                                 try
                                 {
-                                    ct.ThrowIfCancellationRequested();
+                                    ctNow.ThrowIfCancellationRequested();
                                     err = await Task.Run(() => _mods.InstallNew(cfg.GamePath, zipPath, out modName, c.Id,
-                                        requireUniqueId: dep, cfg: _cfg), ct);
+                                        requireUniqueId: dep, cfg: _cfg), ctNow);
                                 }
                                 finally
                                 {
                                     ExitInstallGate();
-                                    task.Installing = false;
+                                    current.Installing = false;
                                 }
                                 if (err is not null && err.StartsWith(ModService.UidMismatchError, StringComparison.Ordinal))
                                 {
@@ -1598,11 +1702,11 @@ public sealed partial class InstallService
                                 _cfg.Save(cfg);
                                 outcomes.Add(new DependencyRunItem(dep, "installed", modName ?? c.Name, c.Id,
                                     dep.Equals(ModService.PortraitureFrameworkUid, StringComparison.OrdinalIgnoreCase)
-                                        ? "Portraiture 框架已装 —— 供声明依赖它的 mod 使用；启动器转换的 CP 肖像包不依赖它，游戏内按 P 切换高清模式"
+                                        ? "Portraiture 框架已装 —— 供声明依赖它的 mod 使用；肖像包装进它的 Portraits/ 目录，游戏内按 P 切换"
                                         : null));
                                 Step(LocService.Tf("✓ 已安装 {0}（{1}）", modName ?? c.Name, dep));
                                 Notify();
-                                // P0-3：装上的依赖可能带肖像内容/框架 → 立绘页重扫
+                                // P0-3：装上的依赖可能带肖像内容/框架 → Mods 页重扫
                                 NotifyPortraits();
                                 ok = true;
                                 break;
@@ -1623,15 +1727,15 @@ public sealed partial class InstallService
                         if (ok || premiumBlocked || searched) break;
                         searched = true;
                         Step(cands.Count > 0
-                            ? LocService.Tf("({0}/{1}) 已知候选不匹配，正在搜索 {2}…", idx, total, dep)
-                            : $"({idx}/{total}) 正在搜索 {dep}…");
+                            ? LocService.Tf("已知候选不匹配，正在搜索 {0}…", dep)
+                            : $"正在搜索 {dep}…");
                         var srch = await SearchDependencyCandidatesAsync(dep);
                         cands = srch.Hits;
                         searchAnswered = srch.Answered;
                         if (cands.Count == 0) break;
                     }
 
-                if (ok) continue;
+                if (ok) { CloseDep(dep); continue; }
                 if (premiumBlocked)
                 {
                     var face = cands.Count > 0 ? cands[0] : null;
@@ -1643,6 +1747,7 @@ public sealed partial class InstallService
                         ? LocService.Tf("⏭ {0}：应用内没能自动下载，已打开网页转手动", dep)
                         : LocService.Tf("⏭ {0}：应用内没能自动下载（{1}），已打开网页转手动", dep, premiumReason));
                     if (face is not null) toOpen.Add($"https://www.nexusmods.com/stardewvalley/mods/{face.Id}");
+                    CloseDep(dep);
                 }
                     // UID 变了的那一页：这不是"下载失败"，是"N 网上的正主换了身份"。
                     // 归到「需手动」并带上页面号，用户点进去能看到作者说明；说成"失败"只会让人一直重试。
@@ -1653,11 +1758,13 @@ public sealed partial class InstallService
                         Step(LocService.Tf("⏭ {0}：{1}", dep, uidConflict));
                         if (uidConflictId > 0)
                             toOpen.Add($"https://www.nexusmods.com/stardewvalley/mods/{uidConflictId}");
+                        CloseDep(dep);
                     }
                     else if (searched && cands.Count == 0 && searchAnswered)
                     {
                         Step(LocService.Tf("✗ {0}：Nexus 搜索不到匹配的 mod，已打开搜索页转人工", dep));
                         AddUnresolvedOutcome(dep, toOpen, outcomes);
+                        CloseDep(dep);
                     }
                     else if (searched && cands.Count == 0)
                     {
@@ -1665,6 +1772,7 @@ public sealed partial class InstallService
                         // 否则用户会照着"找不到"的结论自己去找一个其实存在的页面。
                         Step(LocService.Tf("✗ {0}：N 网搜索这次没答上来（网络/限流），已打开搜索页转人工", dep));
                         AddUnresolvedOutcome(dep, toOpen, outcomes, searchUnanswered: true);
+                        CloseDep(dep);
                     }
                     else
                     {
@@ -1672,6 +1780,7 @@ public sealed partial class InstallService
                         outcomes.Add(new DependencyRunItem(dep, "failed", face?.Name, face?.Id,
                             lastErr ?? "下载/安装失败"));
                         Step($"✗ {dep}：{lastErr}");
+                        CloseDep(dep);
                     }
                 }
                 if (processed.Count > 200) break;   // 防御：异常清单不至于无限跑
@@ -1689,7 +1798,9 @@ public sealed partial class InstallService
             var summary = sb.Length == 0 ? "没有需要安装的缺失依赖" : sb.ToString();
             // v1.2.3：只有 unresolved/failed 才算任务失败 —— "需手动"（免费账户开网页）
             // 是规划内的正常出路，按成功收尾，末行摘要不显示成红叉。
-            _center.Finish(task, failedC == 0 && unresolvedC == 0, summary);
+            // root 是 silent 的，这条只落状态不给人看；每一条依赖自己的结论在 CloseDep 里已经
+            // 各自写进了对应的任务行（失败的那几条还会各自弹一条 toast）。
+            _center.Finish(root, failedC == 0 && unresolvedC == 0, summary);
 
             // v1.2.2：免费账户/搜不到的依赖 —— 结束时把页面批量在默认浏览器打开，
             // 用户逐个点「Mod Manager Download」，nxm 接管链路自动下载安装进 Mods
@@ -1704,7 +1815,7 @@ public sealed partial class InstallService
                 }
             }
             Notify();
-            // P0-3：本轮装上过依赖（含 Portraiture）→ 立绘页一次性重扫
+            // P0-3：本轮装上过依赖（含 Portraiture）→ Mods 页一次性重扫
             if (outcomes.Any(o => o.Status == "installed"
                     || o.Uid.Equals(ModService.PortraitureFrameworkUid, StringComparison.OrdinalIgnoreCase)))
                 NotifyPortraits();
@@ -1712,26 +1823,28 @@ public sealed partial class InstallService
         }
         catch (OperationCanceledException ex)
         {
-            if (MayDiscardHalfPack(task, ct))
+            // 这里的「谁被停了」是当前依赖那一行，不是 root —— 用户点的是那一行的暂停/移除。
+            if (MayDiscardHalfPack(current, ct))
                 try { if (zipPath is not null && File.Exists(zipPath)) File.Delete(zipPath); } catch { }
-            return FinishIfTimeout(task, ex, runCt)
-                ?? (task.Status == "paused" ? "已暂停" : "已取消");
+            return FinishIfTimeout(current, ex, runCt)
+                ?? (current.Status == "paused" ? "已暂停" : "已取消");
         }
         catch (Exception ex)
         {
-            _center.Finish(task, false, LocService.Tr("一键装依赖失败：") + ex.Message);
+            _center.Finish(root, false, LocService.Tr("一键装依赖失败：") + ex.Message);
             return ex.Message;
         }
         finally
         {
-            task.Installing = false;
+            root.Installing = false;
+            current.Installing = false;
             Interlocked.Decrement(ref _busyCount);
-            if (task.Status == "done") _center.UnregisterResume(task);
+            if (current.Status == "done") _center.UnregisterResume(current);
         }
         }
 
-        _center.RegisterResume(task, token => Task.Run(() => RunAsync(token), CancellationToken.None));
-        return await Task.Run(() => RunAsync(task.Cts.Token), CancellationToken.None);
+        _center.RegisterResume(root, token => Task.Run(() => RunAsync(token), CancellationToken.None));
+        return await Task.Run(() => RunAsync(root.Cts.Token), CancellationToken.None);
     }
 
     /// <summary>确认弹窗的展示信息：UID → (mod 名, Nexus modId, 封面)。
@@ -1770,6 +1883,13 @@ public sealed partial class InstallService
         catch (Exception __ex) { AppLog.Warn("InstallService", __ex.Message); }
         return string.IsNullOrWhiteSpace(fallbackName) ? $"Mod #{modId}" : fallbackName;
     }
+
+    /// <summary>nxm 凭据解析失败里，哪些属于「重试也不会好」的账号 / 凭据问题
+    /// （文案见 <see cref="NexusService.GetNxmDownloadUrlAsync"/> 的 HTTP 400/401/403 分支）。</summary>
+    private static bool IsNxmAuthRejection(string error)
+        => error.Contains("HTTP 400", StringComparison.Ordinal)
+           || error.Contains("HTTP 401", StringComparison.Ordinal)
+           || error.Contains("HTTP 403", StringComparison.Ordinal);
 
     /// <summary>nxm://stardewvalley/mods/1234/files/5678?key=…&amp;expires=…</summary>
     private static bool TryParseNxm(

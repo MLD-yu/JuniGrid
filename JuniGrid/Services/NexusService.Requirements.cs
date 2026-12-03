@@ -24,6 +24,30 @@ public sealed partial class NexusService
         return ParseRequirementNodes(nodes);
     }
 
+    /// <summary>无 manifest 包在页面上的<b>两处作者自述</b>，一次免 key GraphQL 取回：
+    /// Requirements 表（可能整页为空）+ 正文原始 BBCode。
+    /// <para>为什么要带上正文（实机 2026-11-25，55967「Haley JP Anime Pixel Portraits」）：
+    /// 它的要求表 nodes 是空的 —— 作者根本没填那张表；可他正文写着
+    /// 「需要前置：SMAPI+ Portraiture(N网码：999)＋PortraiturePlus（N网码24534）」，
+    /// 还写了「把 JP Anime…文件夹放到 Portraiture/Portraits」。只读要求表会把这个包判成
+    /// 「没说宿主」（与 45150 的 legacyModRequirementsEnabled=false 同一类墙）。</para></summary>
+    public async Task<(List<NexusRequirement>? Reqs, string Description)?>
+        GetPackIntentAsync(int modId, string gameDomain = "stardewvalley")
+    {
+        if (await EnsureGameIdAsync(gameDomain) is not { } gameId) return null;
+        var d = await GraphQlAsync(
+            "{ mod(gameId:\"" + gameId + "\", modId:\"" + modId + "\") { description modRequirements { nexusRequirements { nodes { modName notes url modId externalRequirement } } } } }");
+        if (d is null) return null;
+        var root = d.Value;
+        if (!root.TryGetProperty("mod", out var mod) || mod.ValueKind != JsonValueKind.Object) return null;
+        List<NexusRequirement>? reqs = null;
+        if (mod.TryGetProperty("modRequirements", out var mreq) && mreq.ValueKind == JsonValueKind.Object
+            && mreq.TryGetProperty("nexusRequirements", out var nreq) && nreq.ValueKind == JsonValueKind.Object
+            && nreq.TryGetProperty("nodes", out var nodes) && nodes.ValueKind == JsonValueKind.Array)
+            reqs = ParseRequirementNodes(nodes);
+        return (reqs, GetStr(mod, "description"));
+    }
+
     /// <summary>Requirements 的 nodes 数组 → 行。服务端把 <c>modId</c> 当<b>字符串</b>发
     /// （实测 2026-10-08：43657 的 5 行全是 <c>"20537"</c> 这种），所以走 <see cref="GetStr"/>
     /// 再 <c>TryParse</c>，不能按数字取。拆出来是为了让测试舱能拿真实返回喂真解析器。</summary>
@@ -389,6 +413,19 @@ public sealed partial class NexusService
         IReadOnlyList<string>? mirrors = null, string? expectedMd5 = null,
         Func<bool>? preservePartialOnCancellation = null)
     {
+        // 2026-11-29：进引擎前先验 scheme。站点直取通道在 nmm=1 页面上拿到过 nxm:// 凭据链接
+        // 并把它当直链递进来（用户反馈：「连接中断（不支持"nxm"方案），从 0 B 处续传」重试
+        // 5 次）——协议错误不是网络中断，不重试；也不能先交给 SegmentDownloader 空跑一轮
+        // 探测，直接在这里判死并把人话错误交给任务中心。镜像列表同样只留 http(s)。
+        if (!IsHttpUrl(url))
+        {
+            var scheme = Uri.TryCreate(url, UriKind.Absolute, out var parsed) ? parsed.Scheme : "(无法解析)";
+            throw new ResumableDownload.PermanentDownloadException(
+                LocService.Tf("下载地址不是 http/https 直链（{0}），无法下载", scheme));
+        }
+        if (mirrors is { Count: > 0 })
+            mirrors = mirrors.Where(IsHttpUrl).ToList();
+
         void Report(string msg, double? pct, double? spd)
             => progress?.Report(new NexusDownloadProgress(msg, pct ?? 0, spd));
 
@@ -412,19 +449,29 @@ public sealed partial class NexusService
 
         // 一个文件的 MD5 统一在下载器边界校验，避免直装、nxm、依赖、更新等调用点漏接。
         // 首次不符只重下一次；第二次仍不符只警告，兼容 Nexus 官方重打包但未更新 MD5 的文件。
-        if (await DownloadIntegrity.CheckMd5Async(destPath, expectedMd5, ct).ConfigureAwait(false)
+        // 2026-11-29：哈希心跳 —— 大包慢盘的整文件校验可能超过一分钟且一行进度都不报，
+        // 会被任务中心的僵尸看门狗误杀（「任务已中断（超过 1 分钟没有任何进度）」）。
+        void VerifyProgress(long hashed, long total)
+            => Report(LocService.Tf("正在校验文件完整性…（{0}）", ResumableDownload.FormatBytes(hashed)), 100, 0);
+        if (await DownloadIntegrity.CheckMd5Async(destPath, expectedMd5, ct, progress: VerifyProgress).ConfigureAwait(false)
             != DownloadIntegrity.Md5Verdict.Mismatch)
             return;
 
         Report("文件校验值不符，重新下载一次…", 0, 0);
         try { File.Delete(destPath); } catch { }
         await DownloadCoreAsync().ConfigureAwait(false);
-        if (await DownloadIntegrity.CheckMd5Async(destPath, expectedMd5, ct).ConfigureAwait(false)
+        if (await DownloadIntegrity.CheckMd5Async(destPath, expectedMd5, ct, progress: VerifyProgress).ConfigureAwait(false)
             == DownloadIntegrity.Md5Verdict.Mismatch)
             Report("注意：文件与 Nexus 记录的 MD5 不一致（可能官方重打包过），继续使用", 100, 0);
     }
 
     // v1.1.6：私有 FormatBytes 副本已删（无任何调用者）—— 统一用 ResumableDownload.FormatBytes。
+
+    /// <summary>2026-11-29：下载只接受 http/https 直链（见 DownloadFileAsync 入口的说明）。</summary>
+    private static bool IsHttpUrl(string? u)
+        => u is not null
+           && (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+               || u.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
 
     // ------------------------------------------------------------------
     // nxm:// one-time links (free accounts OK — the key+expires come from
@@ -435,15 +482,38 @@ public sealed partial class NexusService
     {
         var url = $"{Base}/mods/{modId}/files/{fileId}/download_link.json"
                 + $"?key={Uri.EscapeDataString(key)}&expires={Uri.EscapeDataString(expires)}";
-        using var res = await SendApiAsync(Http, url);
-        if (!res.IsSuccessStatusCode)
+        // 2026-11-30：这一下是用户刚点完「Mod Manager Download」之后立刻要的那一下，和付费直链的
+        // patient 路径同样「值得等」（Nexus 边缘 TTFB 实测 5.8s、尾端 26.5s，15s 快速失败通道会把
+        // 值得等的请求误杀）；而 nxm 凭据有效期很短，解析一失败用户就得回网页重点一次。
+        // 改走 SlowHttp(45s)，瞬时错误（网络异常 / 超时 / 5xx / 408 / 429）再补试一次；
+        // 400/401/403 是「应用账号与网页账号不一致」或凭据过期，重试无意义，人话错误原样交回。
+        for (var attempt = 1; ; attempt++)
         {
-            var code = (int)res.StatusCode;
-            return NexusDownloadResult.Fail(code is 400 or 401 or 403
-                ? LocService.Tf("HTTP {0}（下载凭证与当前登录的 Nexus 账号不一致，或链接已过期——请确认应用和网页登录的是同一个账号，然后回网页重新点一次 Mod Manager Download）", code)
-                : $"HTTP {code}（链接可能已过期，回网页重新点一次下载）");
+            try
+            {
+                using var res = await SendApiAsync(SlowHttp, url);
+                if (res.IsSuccessStatusCode)
+                    return await ParseDownloadLinksAsync(res);
+                var code = (int)res.StatusCode;
+                var transient = code >= 500 || code is 408 or 429;
+                if (!transient || attempt >= 2)
+                    return NexusDownloadResult.Fail(code is 400 or 401 or 403
+                        ? LocService.Tf("HTTP {0}（下载凭证与当前登录的 Nexus 账号不一致，或链接已过期——请确认应用和网页登录的是同一个账号，然后回网页重新点一次 Mod Manager Download）", code)
+                        : $"HTTP {code}（链接可能已过期，回网页重新点一次下载）");
+                AppLog.Warn("Download", $"nxm 凭据解析收到 HTTP {code}，2s 后补试一次");
+            }
+            catch (Exception ex) when (attempt < 2 && ex is HttpRequestException or TaskCanceledException or IOException)
+            {
+                // 本方法没有外部 ct，这里的 TaskCanceledException 只能是 HttpClient 超时
+                AppLog.Warn("Download", $"nxm 凭据解析抛 {ex.GetType().Name}（{ex.Message}），2s 后补试一次");
+            }
+            await Task.Delay(TimeSpan.FromSeconds(2));
         }
+    }
 
+    /// <summary>解析 download_link.json 响应：全部 CDN 候选都带回去（首选 + 镜像）。</summary>
+    private static async Task<NexusDownloadResult> ParseDownloadLinksAsync(HttpResponseMessage res)
+    {
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         var urls = new List<string>();
         foreach (var server in doc.RootElement.EnumerateArray())

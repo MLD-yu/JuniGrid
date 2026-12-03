@@ -34,6 +34,11 @@
         return false;
     }
 
+    /* 绝不送翻的专有词。2026-12-02 实机：标题栏的 JuniGrid 被当成英文单词送去翻译，
+       引擎判成 Juni 的拼写错误、回了 JuneGrid，观察器再写回 DOM —— 品牌名当场变成
+       JuneGrid（缓存里 SHA1("JuniGrid") → "JuneGrid"）。C# 侧 NeedsTranslation 有同一条闸。 */
+    var PROTECTED = { junigrid: 1 };
+
     function worth(text) {
         if (!text) return false;
         if (/^\s{2,}at\s+\S/.test(text)) return false;             // 堆栈帧（用原文判定，trim 会吃掉缩进）
@@ -45,8 +50,10 @@
         if (/^https?:\/\/\S+$/i.test(t)) return false;             // 纯链接
         if (/^[A-Za-z]:\\[\w\\ .:()\-&']+$/.test(t)) return false; // 纯 Windows 路径
         if (/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/.test(t)) return false; // 点连接标识符（UniqueID / 文件名）：翻译引擎会把句点改成「。」
+        if (PROTECTED[t.toLowerCase()]) return false;               // 品牌名：引擎会当拼写错误「纠正」掉
         return true;
     }
+
 
     /* 从文本节点提取待翻消息（剥掉日志前缀），登记进 pending */
     function collectText(node) {

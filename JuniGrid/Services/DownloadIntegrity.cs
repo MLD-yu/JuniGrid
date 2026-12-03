@@ -35,34 +35,53 @@ public static class DownloadIntegrity
     /// 能冻住界面十几秒（用户反馈的「下载时整个界面卡死」就是这个）。
     /// 这里把整段计算甩到线程池，UI 线程只等一个 await。
     /// </para>
+    /// <para>2026-11-29：可选 <paramref name="progress"/> 心跳 —— 大包慢盘的整文件哈希
+    /// 可能超过一分钟且一行进度都不报，任务中心的僵尸看门狗（60 秒无进度即判死）
+    /// 会把正在正常校验的任务误杀。每隔 <see cref="HeartbeatInterval"/> 调一次
+    /// (已哈希字节, 总字节)，由调用方转成任务行进度。</para>
     /// </summary>
-    public static Task<Md5Verdict> CheckMd5Async(string path, string? expectedMd5, CancellationToken ct = default)
+    public static Task<Md5Verdict> CheckMd5Async(string path, string? expectedMd5, CancellationToken ct = default,
+        Action<long, long>? progress = null)
     {
         // 没给 md5 / 文件不存在 —— 连线程池都不用惊动
         if (string.IsNullOrWhiteSpace(expectedMd5) || expectedMd5.Length != 32) return Task.FromResult(Md5Verdict.Skipped);
         if (!File.Exists(path)) return Task.FromResult(Md5Verdict.Skipped);
-        return Task.Run(() => CheckMd5(path, expectedMd5, ct), ct);
+        return Task.Run(() => CheckMd5(path, expectedMd5, ct, progress), ct);
     }
+
+    /// <summary>校验心跳的间隔（internal 可收缩供测试）。只在传了 progress 时生效。</summary>
+    internal static TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>拿文件内容算 md5 与预期值比一次。任何异常都收敛成 <see cref="Md5Verdict.Skipped"/>。
     /// <para>⚠ 会同步读完整个文件：在 UI 线程上调用就等于把界面钉死，那里请用
     /// <see cref="CheckMd5Async"/>。</para></summary>
-    public static Md5Verdict CheckMd5(string path, string? expectedMd5, CancellationToken ct = default)
+    public static Md5Verdict CheckMd5(string path, string? expectedMd5, CancellationToken ct = default,
+        Action<long, long>? progress = null)
     {
         if (string.IsNullOrWhiteSpace(expectedMd5) || expectedMd5.Length != 32) return Md5Verdict.Skipped;
         if (!File.Exists(path)) return Md5Verdict.Skipped;
         try
         {
             using var stream = File.OpenRead(path);
+            var total = stream.Length;
             // 分块算：既能中途响应取消，也不用把整个文件一次性喂给哈希函数
             using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
             var buf = new byte[81920];
             int read;
+            long hashed = 0;
+            var lastBeat = DateTime.UtcNow;
             while ((read = stream.Read(buf, 0, buf.Length)) > 0)
             {
                 ct.ThrowIfCancellationRequested();
                 hash.AppendData(buf, 0, read);
+                hashed += read;
+                if (progress is not null && DateTime.UtcNow - lastBeat >= HeartbeatInterval)
+                {
+                    lastBeat = DateTime.UtcNow;
+                    progress(hashed, total);
+                }
             }
+            if (progress is not null && total > 0) progress(total, total);   // 收尾一拍，让调用方能报满格
             var actual = Convert.ToHexString(hash.GetHashAndReset());
             return string.Equals(actual, expectedMd5, StringComparison.OrdinalIgnoreCase)
                 ? Md5Verdict.Match

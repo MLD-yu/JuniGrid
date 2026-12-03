@@ -139,7 +139,20 @@
                                             <input type="radio" name="jgPickFile" checked="@(_pickedFileId == f.FileId)"
                                                    @onchange="() => _pickedFileId = f.FileId" />
                                             <span class="jg-pick-main">
-                                                <span class="jg-pick-name" title="@f.Name">@f.Name</span>
+                                                <span class="jg-pick-head">
+                                                    <span class="jg-pick-name" title="@f.Name">@f.Name</span>
+                                                    @* 选版本时最要紧的一件事：这一条要不要再下一遍。
+                                                       能挂上「已下载」= 点下去直接从本地缓存装（见 NexusDownloadCache），
+                                                       不该让用户靠记忆猜自己下过哪个。 *@
+                                                    @if (IsInstalledFile(f.FileId))
+                                                    {
+                                                        <span class="jg-pick-badge done">@Loc.T("已安装")</span>
+                                                    }
+                                                    else if (IsDownloadedFile(f.FileId))
+                                                    {
+                                                        <span class="jg-pick-badge">@Loc.T("已下载")</span>
+                                                    }
+                                                </span>
                                                 <span class="jg-pick-meta">@PickMeta(f)</span>
                                             </span>
                                         </label>
@@ -159,7 +172,17 @@
                                                 <input type="radio" name="jgPickFile" checked="@(_pickedFileId == f.FileId)"
                                                        @onchange="() => _pickedFileId = f.FileId" />
                                                 <span class="jg-pick-main">
-                                                    <span class="jg-pick-name" title="@f.Name">@f.Name</span>
+                                                    <span class="jg-pick-head">
+                                                        <span class="jg-pick-name" title="@f.Name">@f.Name</span>
+                                                        @if (IsInstalledFile(f.FileId))
+                                                        {
+                                                            <span class="jg-pick-badge done">@Loc.T("已安装")</span>
+                                                        }
+                                                        else if (IsDownloadedFile(f.FileId))
+                                                        {
+                                                            <span class="jg-pick-badge">@Loc.T("已下载")</span>
+                                                        }
+                                                    </span>
                                                     <span class="jg-pick-meta">@PickMeta(f)</span>
                                                 </span>
                                             </label>
@@ -201,7 +224,15 @@
                                                     <button type="button"
                                                             class="jg-sort-item @(_pickedFileId == h.FileId ? "active" : "")"
                                                             @onclick="() => PickHistoryFile(h.FileId)">
-                                                        @h.Name · @(string.IsNullOrWhiteSpace(h.Version) ? Loc.T("无版本号") : "v" + h.Version)
+                                                        <span class="jg-pick-dd-name">@h.Name · @(string.IsNullOrWhiteSpace(h.Version) ? Loc.T("无版本号") : "v" + h.Version)</span>
+                                                        @if (IsInstalledFile(h.FileId))
+                                                        {
+                                                            <span class="jg-pick-badge done">@Loc.T("已安装")</span>
+                                                        }
+                                                        else if (IsDownloadedFile(h.FileId))
+                                                        {
+                                                            <span class="jg-pick-badge">@Loc.T("已下载")</span>
+                                                        }
                                                     </button>
                                                 }
                                             </div>
@@ -326,8 +357,9 @@
                                 @* 下载中不 disable：disabled 的按钮连 onclick 都不触发，用户只会觉得
                                    「点了没反应」。留着可点，由 InstallPicked 里回一条 toast 指路。 *@
                                 <button class="jg-pick-btn primary" @onclick="InstallPicked"
+                                        data-tip="@PickInstallTip"
                                         disabled="@(_pickedFileId <= 0)">
-                                    @(_pickBusy ? Loc.T("下载中…") : Loc.T("下载并安装"))
+                                    @PickInstallLabel
                                 </button>
                             </div>
                         </div>
@@ -844,6 +876,12 @@
     private long? _fileBusyId;
     private string? _fileMsg;
 
+    /// <summary>本机下载缓存里已经有<b>完整包</b>的文件 id（版本弹窗据此挂「已下载」角标）。
+    /// <para>只反映打开弹窗那一刻的磁盘状态 —— 加装/清理都发生在弹窗外，重开就会重扫。
+    /// 判据与安装流水线取包用的是同一套（见 NexusDownloadCache.DownloadedFileIds）：
+    /// 挂了角标就一定不会再联网，没挂就一定得下。</para></summary>
+    private HashSet<long> _downloadedIds = new();
+
     // ─── 版本选择弹窗（顶部「安装」先选文件再下）───
     private bool _pickOpen;
     private bool _pickBusy;
@@ -972,6 +1010,42 @@
             : $"{ver} · {size}";
     }
 
+    /// <summary>这一条在本机下载缓存里有没有<b>完整包</b>（口径见 NexusDownloadCache.DownloadedFileIds）。</summary>
+    private bool IsDownloadedFile(long fileId)
+        => fileId > 0 && _downloadedIds.Contains(fileId);
+
+    /// <summary>重扫这个 mod 的下载缓存，供弹窗挂「已下载」角标。
+    /// <para>放后台线程：一次要开一摞压缩包验真，塞在 UI 线程上会让弹窗先卡一下再出现。
+    /// 只认当前这个 mod —— 扫的过程中跳去了别的详情页就丢弃结果，别把上一条的角标贴到这一条上。</para></summary>
+    private async Task RefreshDownloadedIdsAsync()
+    {
+        var modId = ModId;
+        HashSet<long> ids;
+        try { ids = await Task.Run(() => NexusDownloadCache.DownloadedFileIds(modId)); }
+        catch { return; }   // 角标是锦上添花，扫不动就当没有，不打断弹窗
+        if (_disposed || ModId != modId) return;
+        _downloadedIds = ids;
+    }
+
+    /// <summary>「下载并安装」那颗按钮的字：选中的版本本机已经有了，就不再是「下载」。
+    /// <para>点下去仍是同一条安装管线，只是 InstallService 会直接复用磁盘上这个包
+    /// （<c>NexusDownloadCache.FindReusable</c>），一秒钟都不会耗在网络协商上。</para></summary>
+    private string PickInstallLabel
+    {
+        get
+        {
+            if (_pickBusy) return LocService.Tr("下载中…");
+            return IsDownloadedFile(_pickedFileId) ? LocService.Tr("直接安装") : LocService.Tr("下载并安装");
+        }
+    }
+
+    /// <summary>按钮提示：只有「本机已有完整包」时才多嘴一句 —— 没下过的时候这个按钮就是
+    /// 字面意思，再挂一句注释只是噪声。null = 不渲染 data-tip。</summary>
+    private string? PickInstallTip
+        => !_pickBusy && IsDownloadedFile(_pickedFileId)
+            ? LocService.Tr("这个版本已经下好了，直接从本地缓存安装，不再联网")
+            : null;
+
     // 本地已装的 mod 全集（用于依赖匹配）
     private IReadOnlyList<ModEntry> _localMods = Array.Empty<ModEntry>();
     /// <summary>v1.1.6：规整后的描述 HTML（取数时算一次；模板直接用，渲染不再重跑正则）。</summary>
@@ -1042,6 +1116,7 @@
         _filesLoading = false;
         _filesFailed = false;
         _showAllFiles = false;
+        _downloadedIds = new();   // 换 mod 了，上一条的「已下载」角标不能留着
         _fileBusyId = null;
         _fileMsg = null;
         _installMsg = null;
@@ -1326,6 +1401,10 @@
         if (!_categoryChoiceTouched && _pickedCategory.Length == 0) _pickedCategory = _recommendedCategory;
         // 复用 04 Files 的懒加载（同一次请求，开过手风琴就不再发）
         if (_files is null) await LoadFilesAsync();
+        if (_disposed || ModId != modId || !_pickOpen) return;
+        // 文件列表可能早就缓存着，磁盘却在那之后变了（用户刚装/刚清过缓存）——
+        // 每次开弹窗都现扫一次，角标才对得上此刻的磁盘。
+        await RefreshDownloadedIdsAsync();
         if (_disposed || ModId != modId || !_pickOpen) return;
 
         var primary = PickPrimaryFiles;
@@ -1975,6 +2054,20 @@
                     _depDisplay[uid] = info;
                     await InvokeAsync(StateHasChanged);
                 }
+                else if (res.Status == InstallService.DependencyResolveStatus.NotFound)
+                {
+                    // 与 Mods 页同一道兜底：UID 与页面名毫无字面对应时（DH.Kiyuga.Main →
+                    // 「Downhill Project - Expanded Map for Custom NPCs」），前置表做减法只剩一行就认它。
+                    var rest = await Installer.ResolveByParentRemainderAsync(uid, new[] { ModId },
+                        _localMods.Where(m => m.NexusModId is > 0).Select(m => m.NexusModId!.Value)
+                            .Distinct().ToList(),
+                        ManifestReqs().Where(r => r.ModId == 0).Select(r => r.Name).ToList());
+                    if (rest is not null)
+                    {
+                        _depDisplay[uid] = rest;
+                        await InvokeAsync(StateHasChanged);
+                    }
+                }
             }
         }
         catch (Exception ex) { AppLog.Warn("ModDetail", "依赖名解析失败: " + ex.Message); }
@@ -2207,6 +2300,7 @@
             if (err is null)
             {
                 _scanCache = null;   // 磁盘变了，本地扫描缓存立即失效
+                _downloadedIds.Add(f.FileId);   // 刚装完 ⇒ 这个包一定躺在下载缓存里，角标立刻跟上
                 _installedFolder ??= ModSvc.Scan(Cfg.Current.GamePath)
                     .FirstOrDefault(m => m.NexusModId == ModId)?.Folder;
                 _overlayInstalled = _installedFolder is null

@@ -379,11 +379,32 @@ html[data-theme="dark"] .jg-user-tip-bubble {
 .jg-pick-row:hover { border-color: var(--jg-line-strong); }
 .jg-pick-row.on { border-color: var(--jg-ink); background: var(--jg-card); }
 .jg-pick-row input { margin: 2px 0 0; flex: none; accent-color: var(--jg-ink); }
-.jg-pick-main { display: block; min-width: 0; }
+.jg-pick-main { display: block; min-width: 0; flex: 1 1 auto; }
 .jg-pick-name {
     display: block; font-size: 13px; font-weight: 600; color: var(--jg-text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* 名字 + 状态角标同一行：名字吃掉剩余宽度（超长自己省略），角标 flex:none 钉在行尾 ——
+   一列角标对得齐，扫一眼就知道哪几条已经下过。
+   不能把角标直接塞进 .jg-pick-name —— 那个是 overflow:hidden + ellipsis，角标会跟着被裁掉。 */
+.jg-pick-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.jg-pick-head .jg-pick-name { flex: 1 1 auto; min-width: 0; }
+/* 「已下载 / 已安装」角标 —— 选版本时最先要看的一列。
+   已下载：空心中性色（本机有包，点下去不再联网）；已安装：实心墨色（就是现在生效的那条）。 */
+.jg-pick-badge {
+    flex: none;
+    padding: 1px 6px;
+    border: 1px solid var(--jg-line-strong);
+    border-radius: 999px;
+    background: var(--jg-well);
+    color: var(--jg-text-3);
+    font-size: 10px; font-weight: 500; line-height: 1.55;
+    white-space: nowrap;
+}
+.jg-pick-badge.done { background: var(--jg-ink); border-color: transparent; color: var(--jg-on-ink); }
+/* 「更多文件」下拉项同款排布：名字占满、角标贴右；长名字照旧换行，不把角标顶出去 */
+.jg-pick-vdd .jg-sort-item { gap: 6px; }
+.jg-pick-dd-name { flex: 1 1 auto; min-width: 0; }
 .jg-pick-meta {
     display: block; margin-top: 2px; font-size: 11.5px;
     color: var(--jg-text-3); font-variant-numeric: tabular-nums;

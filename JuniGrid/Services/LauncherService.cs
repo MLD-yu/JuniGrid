@@ -601,6 +601,12 @@ public sealed class LauncherService
             if (_logTailCts is not null) return;          // 已经在尾随（自己启动的也走这条）
             if (!IsGameProcessRunning()) return;
 
+            // 2026-12-01：走到这里 = 新接上一局（不是本程序拉的，就是被重启过）——
+            // 同样算「启动过一次游戏」，「刚下载」的置顶/标签就此撤掉。
+            // 只在这里报：上面两条早退保证每局只报一次，玩家在游戏里下载的那一包不会被
+            // 30 秒轮询当场撤掉。
+            RecentModPin.NoteGameLaunched();
+
             // 从文件头补历史，但只在文件确实是「这一局」的时候：纯原版启动时 ErrorLogs 里躺着的是
             // 上一次会话的旧文件，把它当本局日志重放出来比空白更误导（最后写入时间旧 = 不是这一局）。
             var replay = false;
@@ -974,6 +980,8 @@ public sealed class LauncherService
             RaiseLog($"[JuniGrid] 已启动 SMAPI 进程 ({pick.ExeName} · PID {proc.Id})"
                      + (showConsole ? "，控制台窗口已显示" : "，日志见下方尾随"));
             StartLogTail(prelaunch: prelaunch);
+            // 2026-12-01：这一局启动了 —— Mods 列表的「刚下载」置顶/标签到此为止
+            RecentModPin.NoteGameLaunched();
 
             return LaunchResult.Ok(proc.Id);
         }
@@ -1097,6 +1105,8 @@ public sealed class LauncherService
             ClearLog();
             RaiseLog(LocService.Tr("（这一局直启游戏本体，不经过 SMAPI，也不使用 Steam 自定义启动选项）"));
             StartLogTail(prelaunch: prelaunch);
+            // 2026-12-01：同 LaunchSmapi —— 这一局启动了，「刚下载」标记撤掉
+            RecentModPin.NoteGameLaunched();
             AppLog.Info("Launcher", $"官方模式已直启游戏本体 (PID {proc.Id})：{proc.StartInfo.FileName}；不使用 Steam 自定义启动选项");
             return LaunchResult.Ok(proc.Id);
         }
