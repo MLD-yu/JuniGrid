@@ -7,37 +7,25 @@
 @inject LocalPackDelivery Delivery
 @implements IDisposable
 
+@* ══════════════════════════════════════════════════════════════════════
+   布局重构中（2026-12-03）：整页清空 —— 侧栏 AccountPanel、顶栏 TopNav、
+   返回顶部按钮、任务中心 TaskDock、首启引导 WelcomeGuide 全部摘下，
+   只留窗口标题栏 + 空白内容区，从零重画布局。
+   组件文件都还在，要用时把对应一行贴回来即可。
+   ══════════════════════════════════════════════════════════════════════ *@
 <div class="jg-shell" @onclick="OnAnyClickProbe" @onclick:stopPropagation="false">
-    <TitleBar OnDonate="OpenSponsorPanel" />
+    <TitleBar />
 
     <div class="jg-body">
-        <AccountPanel @ref="_accountPanel" />
-
         <div class="jg-content">
-            <TopNav />
             <main class="jg-main">
                 @Body
             </main>
-            @* ── v1.1.2：返回顶部（Mod 管理 / Mod 详情 / Nexus 显示；滚过一屏才出现）──
-               点击 GSAP 补间 scrollTop 丝滑滚回；放左边避开右下角任务中心悬浮球 ── *@
-            <button id="jgBackTop" class="jg-backtop" data-tip='@Loc.T("回到顶部")' aria-label='@Loc.T("回到顶部")'>
-                <img src="assets/back-top.svg" alt="" draggable="false" />
-            </button>
         </div>
     </div>
 </div>
-<TaskDock />
-
-@* 首启引导：挂在 shell 同级、覆盖整个内容区。是否出现由组件自己按
-   Config.WelcomeGuideShown 判定（只弹一次），布局层不参与判断。 *@
-<WelcomeGuide />
 
 @code {
-    /// <summary>v1.3.5：标题栏打赏按钮的落点 —— 赞助弹窗住在常驻的 AccountPanel 里。</summary>
-    private AccountPanel? _accountPanel;
-
-    private void OpenSponsorPanel() => _accountPanel?.OpenSponsorPanel();
-
     protected override void OnInitialized()
     {
         Nav.LocationChanged += OnLocChanged;
