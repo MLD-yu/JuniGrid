@@ -45,7 +45,9 @@ public static class InstallMigrate
     };
 
     /// <summary>缓存根下的散装文件（不是目录），同样要跟着搬。</summary>
-    public static readonly string[] DataFiles = { "_smapi-install.dat", "item-catalog.json" };
+    /// <remarks>1.3.8 新增 <c>smapi-compat.json</c>（smapi.io 维护状态的磁盘快照，7 天过期）。
+    /// 不搬的后果不是丢数据而是白等一轮网络：首屏要重新联网才能点亮「维护存疑」徽标。</remarks>
+    public static readonly string[] DataFiles = { "_smapi-install.dat", "item-catalog.json", "smapi-compat.json" };
 
     public sealed record Result(List<string> Moved, List<string> Failed,
         long Bytes, bool ConfigPatched, string? OldDir, string? NewDir, string? SkipReason = null);
